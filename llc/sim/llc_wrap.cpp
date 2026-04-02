@@ -17,6 +17,7 @@ void llc_wrapper_conv::thread_llc_req_in_data_conv(){
 void llc_wrapper_conv::thread_llc_dma_req_in_data_conv(){
     llc_req_in_t<LLC_COH_DEV_ID_WIDTH> tmp = llc_dma_req_in.data.read();
     llc_dma_req_in_data_conv_coh_msg = tmp.coh_msg;
+    llc_dma_req_in_data_conv_atomic = tmp.atomic;
     llc_dma_req_in_data_conv_hprot = tmp.hprot;
     llc_dma_req_in_data_conv_addr = tmp.addr;
     llc_dma_req_in_data_conv_line = tmp.line;
@@ -57,6 +58,7 @@ void llc_wrapper_conv::thread_llc_rsp_out_data_conv(){
 void llc_wrapper_conv::thread_llc_dma_rsp_out_data_conv(){
     llc_rsp_out_t<LLC_COH_DEV_ID_WIDTH> tmp;
     tmp.coh_msg = llc_dma_rsp_out_data_conv_coh_msg.read();
+    tmp.atomic = llc_dma_rsp_out_data_conv_atomic.read();
     tmp.addr = llc_dma_rsp_out_data_conv_addr.read();
     tmp.line = llc_dma_rsp_out_data_conv_line.read();
     tmp.invack_cnt = llc_dma_rsp_out_data_conv_invack_cnt.read();

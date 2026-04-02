@@ -291,6 +291,7 @@ public:
     sc_uint<REQ_ID_WIDTH> req_id;
     cache_id_t          dest_id;
     word_offset_t       word_offset;
+    bool                atomic;
 
     llc_rsp_out_t() :
 	coh_msg(0),
@@ -299,7 +300,8 @@ public:
 	invack_cnt(0),
 	req_id(0),
 	dest_id(0),
-        word_offset(0)
+        word_offset(0),
+        atomic(false)
     {}
 
     inline llc_rsp_out_t& operator  = (const llc_rsp_out_t& x) {
@@ -310,6 +312,7 @@ public:
 	req_id      = x.req_id;
 	dest_id     = x.dest_id;
         word_offset = x.word_offset;
+        atomic      = x.atomic;
 	return *this;
     }
     inline bool operator     == (const llc_rsp_out_t& x) const {
@@ -319,7 +322,8 @@ public:
 		x.invack_cnt  == invack_cnt &&
 		x.req_id      == req_id     &&
 		x.dest_id     == dest_id    &&
-		x.word_offset == word_offset);
+		x.word_offset == word_offset &&
+		x.atomic      == atomic);
     }
     inline friend void sc_trace(sc_trace_file	*tf, const llc_rsp_out_t& x, const std::string & name) {
 	sc_trace(tf, x.coh_msg ,    name + ".cpu_msg ");
@@ -329,6 +333,7 @@ public:
 	sc_trace(tf, x.req_id,      name + ".req_id");
 	sc_trace(tf, x.dest_id,     name + ".dest_id");
 	sc_trace(tf, x.word_offset, name + ".word_offset");
+	sc_trace(tf, x.atomic,      name + ".atomic");
     }
     inline friend ostream & operator<<(ostream& os, const llc_rsp_out_t& x) {
 	os << hex << "(coh_msg: ";
@@ -348,7 +353,8 @@ public:
 	os << ", invack_cnt: " << x.invack_cnt
 	   << ", req_id: " << x.req_id
 	   << ", dest_id: " << x.dest_id
-	   << ", word_offset: " << x.word_offset << ")";
+	   << ", word_offset: " << x.word_offset
+		<< ", atomic: " << x.atomic << ")";
 	return os;
     }
 };
@@ -474,6 +480,7 @@ public:
     sc_uint<REQ_ID_WIDTH> req_id;
     word_offset_t word_offset;
     word_offset_t valid_words;
+    bool atomic;
 
     llc_req_in_t() :
 	coh_msg(coh_msg_t(0)),
@@ -482,7 +489,8 @@ public:
 	line(0),
 	req_id(0),
         word_offset(0),
-        valid_words(0)
+        valid_words(0),
+        atomic(false)
     {}
 
     inline llc_req_in_t& operator  = (const llc_req_in_t& x) {
@@ -493,6 +501,7 @@ public:
 	req_id      = x.req_id;
         word_offset = x.word_offset;
         valid_words = x.valid_words;
+        atomic      = x.atomic;
 	return *this;
     }
     inline bool operator  == (const llc_req_in_t& x) const {
@@ -502,7 +511,8 @@ public:
 		x.line        == line        &&
 		x.req_id      == req_id      &&
 		x.word_offset == word_offset &&
-		x.valid_words == valid_words);
+		x.valid_words == valid_words &&
+		x.atomic      == atomic);
     }
     inline friend void sc_trace(sc_trace_file *tf, const llc_req_in_t& x, const std::string & name) {
 	sc_trace(tf, x.coh_msg,     name + ".coh_msg ");
@@ -512,6 +522,7 @@ public:
 	sc_trace(tf, x.req_id,      name + ".req_id");
 	sc_trace(tf, x.word_offset, name + ".word_offset");
 	sc_trace(tf, x.valid_words, name + ".valid_words");
+	sc_trace(tf, x.atomic,      name + ".atomic");
     }
     inline friend ostream & operator<<(ostream& os, const llc_req_in_t& x) {
 	os << hex << "(coh_msg: ";
@@ -526,11 +537,12 @@ public:
         case REQ_DMA_WRITE_BURST : os << "DMA_WRITE_BURST"; break;
         default: os << "UNKNOWN"; break;
         }
-        os << ", hprot: " << x.hprot
+	os << ", hprot: " << x.hprot
 	   << ", addr: " << x.addr
 	   << ", req_id: " << x.req_id
 	   << ", word_offset: " << x.word_offset
 	   << ", valid_words: " << x.valid_words
+	   << ", atomic: " << x.atomic
 	   << ", line: ";
 	for (int i = WORDS_PER_LINE-1; i >= 0; --i) {
 	    int base = i*BITS_PER_WORD;

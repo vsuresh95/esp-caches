@@ -101,17 +101,22 @@ public:
 		addr_breakdown_llc_t req_addr, addr_breakdown_llc_t evict_addr, 
 		line_t req_line, line_t rsp_line, line_t evict_line,
 		sharers_t sharers, owner_t owner, bool stall);
+    void op_dma_atomic(llc_state_t state, addr_breakdown_llc_t req_addr,
+		       line_t line, word_t compare_word, word_t swap_word,
+		       sharers_t sharers, owner_t owner,
+		       unsigned int rsp_stall_cycles = 0);
     void get_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack_cnt_t invack_cnt,
 		     cache_id_t req_id, cache_id_t dest_id, word_offset_t woff);
     void get_dma_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack_cnt_t invack_cnt,
-                         llc_coh_dev_id_t req_id, cache_id_t dest_id, word_offset_t woff);
+                         llc_coh_dev_id_t req_id, cache_id_t dest_id, word_offset_t woff,
+			 bool atomic = false);
     void get_fwd_out(mix_msg_t coh_msg, addr_t addr, cache_id_t req_id, cache_id_t dest_id);
     void get_mem_req(bool hwrite, addr_t addr, line_t line);
     void put_mem_rsp(line_t line);
     void put_req_in(mix_msg_t coh_msg, addr_t addr, line_t line, cache_id_t cache_id, hprot_t hprot,
 		    word_offset_t woff, word_offset_t wvalid);
     void put_dma_req_in(mix_msg_t coh_msg, addr_t addr, line_t line, llc_coh_dev_id_t cache_id, hprot_t hprot,
-                        word_offset_t woff, word_offset_t wvalid);
+                        word_offset_t woff, word_offset_t wvalid, bool atomic = false);
     void put_rsp_in(coh_msg_t rsp_msg, addr_t addr, line_t line, cache_id_t req_id);
 };
 

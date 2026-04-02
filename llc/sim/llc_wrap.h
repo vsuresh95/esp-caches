@@ -28,6 +28,7 @@ public:
 
     //llc dma req in 
     sc_in<mix_msg_t> llc_dma_req_in_data_coh_msg;
+    sc_in<bool> llc_dma_req_in_data_atomic;
     sc_in<hprot_t> llc_dma_req_in_data_hprot;
     sc_in<line_addr_t> llc_dma_req_in_data_addr;
     sc_in<line_t> llc_dma_req_in_data_line;
@@ -70,6 +71,7 @@ public:
     sc_in<bool> llc_dma_rsp_out_ready;
     sc_out<bool> llc_dma_rsp_out_valid;
     sc_out<coh_msg_t> llc_dma_rsp_out_data_coh_msg;
+    sc_out<bool> llc_dma_rsp_out_data_atomic;
     sc_out<line_addr_t > llc_dma_rsp_out_data_addr;
     sc_out<line_t> llc_dma_rsp_out_data_line;
     sc_out<invack_cnt_t> llc_dma_rsp_out_data_invack_cnt;
@@ -120,6 +122,7 @@ public:
         , llc_req_in_ready("llc_req_in_ready")
         , llc_dma_req_in_valid("llc_dma_req_in_valid")
         , llc_dma_req_in_data_coh_msg("llc_dma_req_in_data_coh_msg")
+        , llc_dma_req_in_data_atomic("llc_dma_req_in_data_atomic")
         , llc_dma_req_in_data_hprot("llc_dma_req_in_data_hprot")
         , llc_dma_req_in_data_addr("llc_dma_req_in_data_addr")
         , llc_dma_req_in_data_line("llc_dma_req_in_data_line")
@@ -150,6 +153,7 @@ public:
         , llc_rsp_out_ready("llc_rsp_out_ready")
         , llc_dma_rsp_out_valid("llc_dma_rsp_out_valid")
         , llc_dma_rsp_out_data_coh_msg("llc_dma_rsp_out_data_coh_msg")
+        , llc_dma_rsp_out_data_atomic("llc_dma_rsp_out_data_atomic")
         , llc_dma_rsp_out_data_addr("llc_dma_rsp_out_data_addr")
         , llc_dma_rsp_out_data_line("llc_dma_rsp_out_data_line")
         , llc_dma_rsp_out_data_invack_cnt("llc_dma_rsp_out_data_invack_cnt")
@@ -226,6 +230,7 @@ public:
         , llc_req_in_data_conv_word_offset("llc_req_in_data_conv_word_offset")
         , llc_req_in_data_conv_valid_words("llc_req_in_data_conv_valid_words")
         , llc_dma_req_in_data_conv_coh_msg("llc_dma_req_in_data_conv_coh_msg")
+        , llc_dma_req_in_data_conv_atomic("llc_dma_req_in_data_conv_atomic")
         , llc_dma_req_in_data_conv_hprot("llc_dma_req_in_data_conv_hprot")
         , llc_dma_req_in_data_conv_addr("llc_dma_req_in_data_conv_addr")
         , llc_dma_req_in_data_conv_line("llc_dma_req_in_data_conv_line")
@@ -246,6 +251,7 @@ public:
         , llc_rsp_out_data_conv_dest_id("llc_rsp_out_data_conv_dest_id")
         , llc_rsp_out_data_conv_word_offset("llc_rsp_out_data_conv_word_offset")
         , llc_dma_rsp_out_data_conv_coh_msg("llc_dma_rsp_out_data_conv_coh_msg")
+        , llc_dma_rsp_out_data_conv_atomic("llc_dma_rsp_out_data_conv_atomic")
         , llc_dma_rsp_out_data_conv_addr("llc_dma_rsp_out_data_conv_addr")
         , llc_dma_rsp_out_data_conv_line("llc_dma_rsp_out_data_conv_line")
         , llc_dma_rsp_out_data_conv_invack_cnt("llc_dma_rsp_out_data_conv_invack_cnt")
@@ -282,7 +288,7 @@ public:
         sensitive << llc_rsp_out_data_conv_coh_msg << llc_rsp_out_data_conv_addr << llc_rsp_out_data_conv_line << llc_rsp_out_data_conv_invack_cnt 
                   << llc_rsp_out_data_conv_req_id << llc_rsp_out_data_conv_dest_id << llc_rsp_out_data_conv_word_offset;
         SC_METHOD(thread_llc_dma_rsp_out_data_conv);
-        sensitive << llc_dma_rsp_out_data_conv_coh_msg << llc_dma_rsp_out_data_conv_addr << llc_dma_rsp_out_data_conv_line << llc_dma_rsp_out_data_conv_invack_cnt 
+        sensitive << llc_dma_rsp_out_data_conv_coh_msg << llc_dma_rsp_out_data_conv_atomic << llc_dma_rsp_out_data_conv_addr << llc_dma_rsp_out_data_conv_line << llc_dma_rsp_out_data_conv_invack_cnt 
                   << llc_dma_rsp_out_data_conv_req_id << llc_dma_rsp_out_data_conv_dest_id << llc_dma_rsp_out_data_conv_word_offset;
         SC_METHOD(thread_llc_fwd_out_data_conv);
         sensitive << llc_fwd_out_data_conv_coh_msg << llc_fwd_out_data_conv_addr << llc_fwd_out_data_conv_req_id << llc_fwd_out_data_conv_dest_id; 
@@ -308,6 +314,7 @@ public:
         cosim.llc_req_in_ready(llc_req_in.ready);
         cosim.llc_dma_req_in_valid(llc_dma_req_in.valid);
         cosim.llc_dma_req_in_data_coh_msg(llc_dma_req_in_data_conv_coh_msg);
+        cosim.llc_dma_req_in_data_atomic(llc_dma_req_in_data_conv_atomic);
         cosim.llc_dma_req_in_data_hprot(llc_dma_req_in_data_conv_hprot);
         cosim.llc_dma_req_in_data_addr(llc_dma_req_in_data_conv_addr);
         cosim.llc_dma_req_in_data_line(llc_dma_req_in_data_conv_line);
@@ -338,6 +345,7 @@ public:
         cosim.llc_rsp_out_ready(llc_rsp_out.ready);
         cosim.llc_dma_rsp_out_valid(llc_dma_rsp_out.valid);
         cosim.llc_dma_rsp_out_data_coh_msg(llc_dma_rsp_out_data_conv_coh_msg);
+        cosim.llc_dma_rsp_out_data_atomic(llc_dma_rsp_out_data_conv_atomic);
         cosim.llc_dma_rsp_out_data_addr(llc_dma_rsp_out_data_conv_addr);
         cosim.llc_dma_rsp_out_data_line(llc_dma_rsp_out_data_conv_line);
         cosim.llc_dma_rsp_out_data_invack_cnt(llc_dma_rsp_out_data_conv_invack_cnt);
@@ -380,6 +388,7 @@ public:
 
     //llc dma req in 
     sc_signal<mix_msg_t> llc_dma_req_in_data_conv_coh_msg;
+    sc_signal<bool> llc_dma_req_in_data_conv_atomic;
     sc_signal<hprot_t> llc_dma_req_in_data_conv_hprot;
     sc_signal<line_addr_t> llc_dma_req_in_data_conv_addr;
     sc_signal<line_t> llc_dma_req_in_data_conv_line;
@@ -410,6 +419,7 @@ public:
 
     //llc dma rsp out
     sc_signal<coh_msg_t> llc_dma_rsp_out_data_conv_coh_msg;
+    sc_signal<bool> llc_dma_rsp_out_data_conv_atomic;
     sc_signal<line_addr_t > llc_dma_rsp_out_data_conv_addr;
     sc_signal<line_t> llc_dma_rsp_out_data_conv_line;
     sc_signal<invack_cnt_t> llc_dma_rsp_out_data_conv_invack_cnt;

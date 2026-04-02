@@ -94,6 +94,7 @@ void llc_tb::llc_test()
 	null.breakdown(0);
 	word_t word, word_tmp;
 	line_t line;
+	line_t atomic_line, atomic_verify_line;
 
 	unsigned int n_l2 = 1;
 	unsigned int l2_ways = 1;
@@ -972,6 +973,129 @@ void llc_tb::llc_test()
 	}
 	}
 
+	/***************/
+	/* DMA Atomics */
+
+	CACHE_REPORT_INFO("T11) DMA Atomics.");
+
+	const word_offset_t atomic_woff = 1;
+	word_t atomic_compare = 0;
+	word_t atomic_swap = 0;
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS miss. I -> V. Compare success.");
+
+	addr = addr_base;
+	addr.tag_incr(64);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x11112222;
+	atomic_swap = 0x33334444;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	op_dma_atomic(INVALID, addr, atomic_line, atomic_compare, atomic_swap, 0, 0);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS miss. I -> V. Compare fail.");
+
+	addr = addr_base;
+	addr.tag_incr(65);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = 0x55556666;
+	op_dma_atomic(INVALID, addr, atomic_line, 0x77778888, 0x9999aaaa, 0, 0);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS hit. V -> V. Compare success.");
+
+	addr = addr_base;
+	addr.tag_incr(66);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x12345678;
+	atomic_swap = 0x87654321;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	null.breakdown(addr.line);
+	op_dma(DMA_WRITE, INVALID, 0, 0, null, null, atomic_line, WORDS_PER_LINE, 0, 0, 0, 0);
+	op_dma_atomic(VALID, addr, atomic_line, atomic_compare, atomic_swap, 0, 0);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS with SHARED recall.");
+
+	addr = addr_base;
+	addr.tag_incr(67);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x0badc0de;
+	atomic_swap = 0x13579bdf;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	op(REQ_GETS, INVALID, 0, addr, null, 0, atomic_line, 0, 0, 0, 0, INSTR);
+	op_dma_atomic(SHARED, addr, atomic_line, atomic_compare, atomic_swap, 1, 0);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS with EXCLUSIVE recall.");
+
+	addr = addr_base;
+	addr.tag_incr(68);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x2468ace0;
+	atomic_swap = 0x11223344;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	op(REQ_GETS, INVALID, 0, addr, null, 0, atomic_line, 0, 0, 1, 0, DATA);
+	op_dma_atomic(EXCLUSIVE, addr, atomic_line, atomic_compare, atomic_swap, 0, 1);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS with MODIFIED recall.");
+
+	addr = addr_base;
+	addr.tag_incr(69);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0xdeadbeef;
+	atomic_swap = 0xabcdef01;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	op(REQ_GETM, INVALID, 0, addr, null, 0, atomic_line, 0, 0, 2, 0, DATA);
+	op_dma_atomic(MODIFIED, addr, atomic_line, atomic_compare, atomic_swap, 0, 2);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS back-to-back on the same word.");
+
+	addr = addr_base;
+	addr.tag_incr(70);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x01020304;
+	atomic_swap = 0x11121314;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	null.breakdown(addr.line);
+	op_dma(DMA_WRITE, INVALID, 0, 0, null, null, atomic_line, WORDS_PER_LINE, 0, 0, 0, 0);
+	op_dma_atomic(VALID, addr, atomic_line, atomic_compare, atomic_swap, 0, 0);
+	atomic_verify_line = atomic_line;
+	atomic_verify_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_swap;
+	op_dma_atomic(VALID, addr, atomic_verify_line, atomic_compare, 0x51525354, 0, 0);
+
+	reset_dut(is_reset);
+
+	CACHE_REPORT_INFO("Atomic CAS hit with delayed DMA response ready.");
+
+	addr = addr_base;
+	addr.tag_incr(71);
+	addr.w_off = atomic_woff;
+	atomic_line = line_of_addr(addr.line);
+	atomic_compare = 0x0f1e2d3c;
+	atomic_swap = 0x4b5a6978;
+	atomic_line.range((BITS_PER_WORD * (atomic_woff + 1)) - 1, BITS_PER_WORD * atomic_woff) = atomic_compare;
+	null.breakdown(addr.line);
+	op_dma(DMA_WRITE, INVALID, 0, 0, null, null, atomic_line, WORDS_PER_LINE, 0, 0, 0, 0);
+	op_dma_atomic(VALID, addr, atomic_line, atomic_compare, atomic_swap, 0, 0, 5);
+
 	CACHE_REPORT_INFO("=== Test completed ===");
 
 	/***************************************************************************/
@@ -1335,6 +1459,73 @@ void llc_tb::op_dma(mix_msg_t coh_msg, llc_state_t state, bool evict, bool dirty
 	}
 }
 
+void llc_tb::op_dma_atomic(llc_state_t state, addr_breakdown_llc_t req_addr,
+			   line_t line, word_t compare_word, word_t swap_word,
+			   sharers_t sharers, owner_t owner,
+			   unsigned int rsp_stall_cycles)
+{
+	addr_breakdown_llc_t null;
+	line_t req_line = 0;
+	line_t rsp_line = 0;
+	line_t verify_line = line;
+	invack_cnt_t invack_cnt = 0;
+	word_offset_t woff = req_addr.w_off;
+	word_t old_word;
+
+	null.breakdown(0);
+
+	old_word = line.range((BITS_PER_WORD * (woff + 1)) - 1, BITS_PER_WORD * woff);
+	req_line.range(BITS_PER_WORD - 1, 0) = compare_word;
+	req_line.range((2 * BITS_PER_WORD) - 1, BITS_PER_WORD) = swap_word;
+	rsp_line.range(BITS_PER_WORD - 1, 0) = old_word;
+	invack_cnt[0] = 1;
+
+	put_dma_req_in(DMA_WRITE, req_addr.line, req_line, 0, DATA, woff, 0, true);
+
+	switch (state) {
+	case INVALID:
+		get_mem_req(LLC_READ, req_addr.line, 0);
+		wait();
+		put_mem_rsp(line);
+		break;
+
+	case SHARED:
+		for (int i = 0; i < MAX_N_L2; i++) {
+			if ((sharers & (1 << i)) != 0) {
+				get_fwd_out(FWD_INV_LLC, req_addr.line, i, i);
+				wait();
+			}
+		}
+		break;
+
+	case EXCLUSIVE:
+		get_fwd_out(FWD_GETM_LLC, req_addr.line, owner, owner);
+		op_rsp(RSP_INVACK, req_addr, 0, owner);
+		break;
+
+	case MODIFIED:
+		get_fwd_out(FWD_GETM_LLC, req_addr.line, owner, owner);
+		op_rsp(RSP_DATA, req_addr, line, owner);
+		break;
+
+	default:
+		break;
+	}
+
+	if (rsp_stall_cycles)
+		wait(rsp_stall_cycles);
+
+	get_dma_rsp_out(RSP_DATA_DMA, req_addr.line, rsp_line, invack_cnt, 0, 0, 0, true);
+	wait();
+
+	if (old_word == compare_word) {
+		verify_line.range((BITS_PER_WORD * (woff + 1)) - 1, BITS_PER_WORD * woff) = swap_word;
+	}
+
+	op_dma(DMA_READ, VALID, 0, 0, req_addr, null, 1, verify_line, 0, 0, 0, 0);
+	wait();
+}
+
 void llc_tb::get_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack_cnt_t invack_cnt,
 			 cache_id_t req_id, cache_id_t dest_id, word_offset_t woff)
 {
@@ -1371,7 +1562,8 @@ void llc_tb::get_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack_cnt
 }
 
 void llc_tb::get_dma_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack_cnt_t invack_cnt,
-			 llc_coh_dev_id_t req_id, cache_id_t dest_id, word_offset_t woff)
+			 llc_coh_dev_id_t req_id, cache_id_t dest_id, word_offset_t woff,
+			 bool atomic)
 {
 	llc_rsp_out_t<LLC_COH_DEV_ID_WIDTH> rsp_out;
 
@@ -1383,7 +1575,8 @@ void llc_tb::get_dma_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack
 	rsp_out.invack_cnt != invack_cnt ||
 	rsp_out.req_id != req_id		 ||
 	rsp_out.dest_id != dest_id ||
-	rsp_out.word_offset != woff
+	rsp_out.word_offset != woff ||
+	rsp_out.atomic != atomic
 	) {
 
 	CACHE_REPORT_ERROR("coh_msg get rsp out", rsp_out.coh_msg);
@@ -1398,8 +1591,10 @@ void llc_tb::get_dma_rsp_out(coh_msg_t coh_msg, addr_t addr, line_t line, invack
 	CACHE_REPORT_ERROR("req_id get rsp out gold", req_id);
 	CACHE_REPORT_ERROR("dest_id get rsp out", rsp_out.dest_id);
 	CACHE_REPORT_ERROR("dest_id get rsp out gold", dest_id);
-	CACHE_REPORT_ERROR("woff get rsp out", rsp_out.dest_id);
-	CACHE_REPORT_ERROR("woff get rsp out gold", dest_id);
+	CACHE_REPORT_ERROR("woff get rsp out", rsp_out.word_offset);
+	CACHE_REPORT_ERROR("woff get rsp out gold", woff);
+	CACHE_REPORT_ERROR("atomic get rsp out", rsp_out.atomic);
+	CACHE_REPORT_ERROR("atomic get rsp out gold", atomic);
 	}
 	if (RPT_TB)
 	CACHE_REPORT_VAR(sc_time_stamp(), "RSP_OUT", rsp_out);
@@ -1485,10 +1680,11 @@ void llc_tb::put_req_in(mix_msg_t coh_msg, addr_t addr, line_t line, cache_id_t 
 }
 
 void llc_tb::put_dma_req_in(mix_msg_t coh_msg, addr_t addr, line_t line, llc_coh_dev_id_t req_id,
-							hprot_t hprot, word_offset_t woff, word_offset_t wvalid)
+							hprot_t hprot, word_offset_t woff, word_offset_t wvalid, bool atomic)
 {
 	llc_req_in_t<LLC_COH_DEV_ID_WIDTH> req_in;
 	req_in.coh_msg = coh_msg;
+	req_in.atomic = atomic;
 	req_in.hprot = hprot;
 	req_in.addr = addr.range(TAG_RANGE_HI, SET_RANGE_LO);
 	req_in.line = line;

@@ -20,6 +20,7 @@ endinterface
 
 interface llc_dma_rsp_out_t;
    coh_msg_t           coh_msg;        // data, e-data, inv-ack, rsp-data-dma
+   logic               atomic;
    line_addr_t         addr;
    line_t              line;
    invack_cnt_t        invack_cnt;     // used to mark last line of RSP_DATA_DMA
@@ -27,8 +28,8 @@ interface llc_dma_rsp_out_t;
    cache_id_t          dest_id;
    word_offset_t       word_offset;
 
-   modport in (input coh_msg, addr, line, invack_cnt, req_id, dest_id, word_offset);
-   modport out (output coh_msg, addr, line, invack_cnt, req_id, dest_id, word_offset);
+   modport in (input coh_msg, atomic, addr, line, invack_cnt, req_id, dest_id, word_offset);
+   modport out (output coh_msg, atomic, addr, line, invack_cnt, req_id, dest_id, word_offset);
 
 endinterface
 
@@ -59,6 +60,7 @@ endinterface
 
 interface llc_dma_req_in_t;
    mix_msg_t        coh_msg;   // gets, getm, puts, putm, dma_read, dma_write
+   logic            atomic;
    hprot_t          hprot;     // used for dma write burst end (0) and non-aligned addr (1)
    line_addr_t      addr;
    line_t           line;      // used for dma burst length too
@@ -66,8 +68,8 @@ interface llc_dma_req_in_t;
    word_offset_t    word_offset;
    word_offset_t    valid_words;
 
-   modport in (input coh_msg, hprot, addr, line, req_id, word_offset, valid_words);
-   modport out (output coh_msg, hprot, addr, line, req_id, word_offset, valid_words);
+   modport in (input coh_msg, atomic, hprot, addr, line, req_id, word_offset, valid_words);
+   modport out (output coh_msg, atomic, hprot, addr, line, req_id, word_offset, valid_words);
 
 endinterface
 
@@ -115,4 +117,3 @@ interface line_breakdown_llc_t;
     modport out (output tag, set); 
 
 endinterface
-
