@@ -420,8 +420,27 @@ module llc_interfaces(
     assign llc_mem_req.addr = (!llc_mem_req_valid_tmp) ? llc_mem_req_o.addr : llc_mem_req_tmp.addr; 
     assign llc_mem_req.line = (!llc_mem_req_valid_tmp) ? llc_mem_req_o.line : llc_mem_req_tmp.line; 
    
+    // ILA mirrors: mem_req skid internals (writeback-drop check). Post-skid output
+    // (llc_mem_req.*, valid, ready) is marked at llc_rtl_top; these are the pre-skid
+    // FSM request and the skid contents, not visible up there.
+    (* mark_debug = "true" *) line_addr_t dbg_mreq_o_addr;     // FSM's intended req addr (= addr_evict at EVICT)
+    (* mark_debug = "true" *) logic       dbg_mreq_o_hwrite;   // FSM req is a write
+    (* mark_debug = "true" *) logic       dbg_mreq_valid_int;  // FSM asserts req (pre-skid)
+    (* mark_debug = "true" *) logic       dbg_mreq_ready_int;  // ready the FSM waits on (RO)
+    (* mark_debug = "true" *) logic       dbg_mreq_valid_tmp;  // skid occupied
+    (* mark_debug = "true" *) line_addr_t dbg_mreq_tmp_addr;   // skid held addr (stale => drop)
+    (* mark_debug = "true" *) logic       dbg_mreq_tmp_hwrite; // skid held write flag
+
+    assign dbg_mreq_o_addr     = llc_mem_req_o.addr;
+    assign dbg_mreq_o_hwrite   = llc_mem_req_o.hwrite;
+    assign dbg_mreq_valid_int  = llc_mem_req_valid_int;
+    assign dbg_mreq_ready_int  = llc_mem_req_ready_int;
+    assign dbg_mreq_valid_tmp  = llc_mem_req_valid_tmp;
+    assign dbg_mreq_tmp_addr   = llc_mem_req_tmp.addr;
+    assign dbg_mreq_tmp_hwrite = llc_mem_req_tmp.hwrite;
+
     //LLC RST TB DONE
-    logic llc_rst_tb_done_tmp; 
+    logic llc_rst_tb_done_tmp;
     
     interface_controller llc_rst_tb_done_intf(
         .clk(clk), 

@@ -226,5 +226,24 @@ module llc_core(
     llc_bufs bufs_u(.*);
     llc_lookup_way lookup_way_u(.*); 
     llc_process_request process_request_u(.*);
-    
+
+    // ILA mirrors for head/tail dirty-loss capture (state is marked in llc_process_request)
+    (* mark_debug = "true" *) logic         dbg_dirty_way;      // #1 victim/current line dirty bit
+    (* mark_debug = "true" *) llc_state_t   dbg_states_way;     // victim state: !=VALID at EVICT w/ dirty => writeback drop
+    (* mark_debug = "true" *) logic         dbg_evict;          // #2 eviction decision
+    (* mark_debug = "true" *) line_addr_t   dbg_addr_evict;     // #4 evict target address
+    (* mark_debug = "true" *) llc_way_t     dbg_way;            // #6 way
+    (* mark_debug = "true" *) llc_set_t     dbg_set;            // #6 set (= line_br.set)
+    (* mark_debug = "true" *) logic         dbg_wr_en_dirty;    // #7 dirty write enable
+    (* mark_debug = "true" *) logic         dbg_dirty_wr_data;  // #7 dirty write value
+
+    assign dbg_dirty_way       = dirty_bits_buf[way];
+    assign dbg_states_way      = states_buf[way];
+    assign dbg_evict           = evict;
+    assign dbg_addr_evict      = addr_evict;
+    assign dbg_way             = way;
+    assign dbg_set             = set;
+    assign dbg_wr_en_dirty     = wr_en_dirty_bits_buf;
+    assign dbg_dirty_wr_data   = dirty_bits_buf_wr_data;
+
 endmodule
