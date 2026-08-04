@@ -127,6 +127,7 @@ module l2_fsm(
     l2_inval_t.out l2_inval_o
 `ifdef LLSC
     , input logic ongoing_atomic_set_conflict_instr,
+    input logic set_conflict_nonatomic,
     output logic set_ongoing_atomic_set_conflict_instr,
     output logic clr_ongoing_atomic_set_conflict_instr
 `endif
@@ -463,7 +464,8 @@ module l2_fsm(
                     end
                 end else if ((set_conflict | set_set_conflict_reqs) & !clr_set_conflict_reqs) begin
 `ifdef LLSC
-                    if (ongoing_atomic && l2_cpu_req.hprot == `INSTR) begin
+                    if (ongoing_atomic && l2_cpu_req.hprot == `INSTR
+                        && !set_conflict_nonatomic) begin
                         next_state = CPU_REQ_TAG_LOOKUP;
                     end else begin
                         next_state = CPU_REQ_SET_CONFLICT;
@@ -853,7 +855,7 @@ module l2_fsm(
                         l2_inval_valid_int = 1'b1;
                     end
 
-                    if (reqs[reqs_i] != `SIA) begin
+                    if (reqs[reqs_i].state != `SIA) begin
                         if (l2_fwd_in.coh_msg == `FWD_INV) begin
                             if (l2_rsp_out_ready_int && l2_inval_ready_int && inval_cnt == `NUM_INVALS - 1) begin
                                 wr_req_state = 1'b1;
@@ -1084,7 +1086,8 @@ module l2_fsm(
 
 `ifdef LLSC
                 if ((set_conflict | set_set_conflict_reqs) && !clr_set_conflict_reqs
-                    && l2_cpu_req.hprot == `INSTR && ongoing_atomic) begin
+                    && l2_cpu_req.hprot == `INSTR && ongoing_atomic
+                    && !set_conflict_nonatomic) begin
                     set_ongoing_atomic_set_conflict_instr = 1'b1;
                 end
 `endif
@@ -1148,7 +1151,9 @@ module l2_fsm(
 
                 wr_req_state_atomic = 1'b1;
                 state_wr_data_req = `INVALID;
-                incr_reqs_cnt = 1'b1;
+                if (l2_bresp_ready_int) begin
+                    incr_reqs_cnt = 1'b1;
+                end
 
                 set_in = reqs[reqs_atomic_i].set;
                 way = reqs[reqs_atomic_i].way;

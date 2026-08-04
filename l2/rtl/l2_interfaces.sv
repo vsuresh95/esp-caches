@@ -32,6 +32,7 @@ module l2_interfaces(
     input logic l2_stats_ready,
     input logic set_cpu_req_from_conflict,
     input logic set_cpu_req_conflict,
+    input logic set_conflict,
     input logic set_fwd_in_from_stalled,
     input logic set_fwd_in_stalled,
     input logic l2_bresp_ready,
@@ -67,8 +68,11 @@ module l2_interfaces(
     output logic l2_bresp_ready_int,
     output bresp_t l2_bresp,
     output line_addr_t rsp_in_addr,
+    output coh_msg_t rsp_in_coh_msg,
     output line_addr_t fwd_in_addr,
+    output line_addr_t fwd_in_addr_raw,
     output addr_t cpu_req_addr,
+    output hprot_t cpu_req_hprot,
 
     l2_req_out_t.out l2_req_out,
     l2_rsp_out_t.out l2_rsp_out,
@@ -482,8 +486,16 @@ module l2_interfaces(
     end
 
     assign rsp_in_addr = l2_rsp_in_valid_tmp ? l2_rsp_in_tmp.addr : l2_rsp_in_i.addr;
+    assign rsp_in_coh_msg = l2_rsp_in_next.coh_msg;
     assign fwd_in_addr = set_fwd_in_from_stalled ? l2_fwd_in_stalled.addr :
                             (l2_fwd_in_valid_tmp ? l2_fwd_in_tmp.addr : l2_fwd_in_i.addr);
+    // the decoder compares this against a response address, and reading the muxed
+    // fwd_in_addr there would close a loop through set_fwd_in_from_stalled
+    assign fwd_in_addr_raw = l2_fwd_in_valid_tmp ? l2_fwd_in_tmp.addr : l2_fwd_in_i.addr;
     assign cpu_req_addr = set_cpu_req_from_conflict ? l2_cpu_req_conflict.addr :
                             (l2_cpu_req_valid_tmp ? l2_cpu_req_tmp.addr : l2_cpu_req_i.addr);
+    // selected with the registered set_conflict, not set_cpu_req_from_conflict:
+    // the decoder reads this to decide that very signal
+    assign cpu_req_hprot = set_conflict ? l2_cpu_req_conflict.hprot :
+                            (l2_cpu_req_valid_tmp ? l2_cpu_req_tmp.hprot : l2_cpu_req_i.hprot);
 endmodule

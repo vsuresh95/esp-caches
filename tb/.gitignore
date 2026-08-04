@@ -1,0 +1,12 @@
+sim_*/
+xcelium.d/
+INCA_libs/
+logs/
+*.log
+*.history
+*.diag
+*.err
+.simvision/
+waves.shm/
+.mcp.json
+.claude/

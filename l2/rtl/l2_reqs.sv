@@ -40,6 +40,9 @@ module l2_reqs(
 
     output logic set_set_conflict_reqs,
     output logic clr_set_conflict_reqs,
+`ifdef LLSC
+    output logic set_conflict_nonatomic,
+`endif
     output logic reqs_hit,
     output logic reqs_hit_next,
     output logic set_fwd_stall,
@@ -160,6 +163,9 @@ module l2_reqs(
     always_comb begin
         clr_set_conflict_reqs = 1'b0;
         set_set_conflict_reqs = 1'b0;
+`ifdef LLSC
+        set_conflict_nonatomic = 1'b0;
+`endif
         clr_fwd_stall = 1'b0;
         set_fwd_stall = 1'b0;
         reqs_i_next = 0;
@@ -184,6 +190,11 @@ module l2_reqs(
                     if (reqs[i].set == addr_br.set && reqs[i].state != `INVALID) begin
                         set_set_conflict_reqs = 1'b1;
                         clr_set_conflict_reqs = 1'b0;
+`ifdef LLSC
+                        if (i != reqs_atomic_i) begin
+                            set_conflict_nonatomic = 1'b1;
+                        end
+`endif
                     end
                 end
             end

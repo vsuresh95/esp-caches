@@ -15,6 +15,9 @@ module l2_lookup(
     input l2_way_t evict_way_buf, 
     input var l2_tag_t tags_buf[`L2_WAYS],
     input var state_t states_buf[`L2_WAYS],
+`ifdef LLSC
+    input var reqs_buf_t reqs[`N_REQS],
+`endif
     line_breakdown_l2_t.in line_br, 
     addr_breakdown_t.in addr_br, 
 
@@ -29,6 +32,19 @@ module l2_lookup(
 
     l2_way_t empty_way_next; 
 
+`ifdef LLSC
+    // an outstanding request reserves a way that still reads INVALID here
+    logic [`L2_WAYS-1:0] reserved_way;
+    always_comb begin
+        reserved_way = 0;
+        for (int i = 0; i < `N_REQS; i++) begin
+            if (reqs[i].state != `INVALID && reqs[i].set == addr_br.set) begin
+                reserved_way[reqs[i].way] = 1'b1;
+            end
+        end
+    end
+`endif
+
     always_comb begin 
         way_hit_next = 0;
         tag_hit_next = 1'b0; 
@@ -42,9 +58,13 @@ module l2_lookup(
                             tag_hit_next = 1'b1; 
                             way_hit_next = i; 
                         end
-                        if (states_buf[i] == `INVALID) begin 
-                            empty_way_found_next = 1'b1; 
-                            empty_way_next = i; 
+                        if (states_buf[i] == `INVALID
+`ifdef LLSC
+                            && !reserved_way[i]
+`endif
+                            ) begin
+                            empty_way_found_next = 1'b1;
+                            empty_way_next = i;
                         end
                     end
                 end

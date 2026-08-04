@@ -187,6 +187,12 @@ module llc_process_request(
     end 
 `endif
 
+    // a PUT from the owner a FWD_GETS is outstanding to: acking it lets that L2
+    // forget the line before the forward arrives, and it then answers from a way
+    // it never allocated
+    logic put_to_fwd_owner;
+    assign put_to_fwd_owner = (states_buf[way] == `SD) && (owners_buf[way] == llc_req_in.req_id);
+
     line_addr_t line_addr;
     dma_length_t valid_words;
     dma_word_offset_t dma_read_woffset;
@@ -377,8 +383,8 @@ module llc_process_request(
                     end 
                 end
                 EVICT : begin
-                    if ((states_buf[way] == `VALID && dirty_bits_buf[way] && llc_mem_req_ready_int) 
-                        || (states_buf[way] != `VALID || !dirty_bits_buf[way])) begin
+                    // EVICT clears states_buf[way] itself, so it must not gate on it
+                    if ((dirty_bits_buf[way] && llc_mem_req_ready_int) || !dirty_bits_buf[way]) begin
                         case(llc_req_in.coh_msg) 
                             `REQ_GETS : begin 
                                 case(states_buf_wr_data) 
@@ -452,13 +458,13 @@ module llc_process_request(
                     end
                 end
                 REQ_PUTS : begin 
-                    if (llc_rsp_out_ready_int) begin
+                    if (llc_rsp_out_ready_int || put_to_fwd_owner) begin
                         next_state = IDLE;
                         process_done = 1'b1;
                     end
                 end
                 REQ_PUTM : begin 
-                    if (llc_rsp_out_ready_int) begin
+                    if (llc_rsp_out_ready_int || put_to_fwd_owner) begin
                         next_state = IDLE;
                         process_done = 1'b1;
                     end
@@ -620,9 +626,10 @@ module llc_process_request(
             dma_start <= 1'b1; 
             dma_length <= 0; 
             dma_read_length <= llc_dma_req_in.line[(`BITS_PER_LINE - 1) : (`BITS_PER_LINE - `ADDR_BITS)];
-        end else if (state == DMA_READ_RESUME_DMA_RSP || state == DMA_WRITE_RESUME_WRITE) begin 
-            dma_start <= dma_start_next; 
-            dma_length <= dma_length_next; 
+        end else if ((state == DMA_READ_RESUME_DMA_RSP && llc_dma_rsp_out_ready_int)
+                     || state == DMA_WRITE_RESUME_WRITE) begin
+            dma_start <= dma_start_next;
+            dma_length <= dma_length_next;
         end 
     end
  
@@ -1001,22 +1008,29 @@ module llc_process_request(
                 sharers_buf_wr_data = 0; 
             end
             REQ_PUTS : begin 
-                llc_rsp_out_o.coh_msg = `RSP_PUTACK;
-                llc_rsp_out_o.addr = llc_req_in.addr; 
-                llc_rsp_out_o.req_id = llc_req_in.req_id; 
-                llc_rsp_out_o.dest_id = llc_req_in.req_id;
-                llc_rsp_out_valid_int = 1'b1; 
-                if (states_buf[way] == `SHARED || states_buf[way] == `SD) begin 
-                    wr_en_sharers_buf = 1'b1; 
-                    sharers_buf_wr_data = sharers_buf[way] & ~(1 << llc_req_in.req_id);
-                    if (states_buf[way] == `SHARED && sharers_buf_wr_data == 0) begin 
+                if (put_to_fwd_owner) begin
+                    set_req_stall = 1'b1;
+                    set_req_in_stalled_valid = 1'b1;
+                    set_req_in_stalled = 1'b1;
+                    update_req_in_stalled = 1'b1;
+                end else begin
+                    llc_rsp_out_o.coh_msg = `RSP_PUTACK;
+                    llc_rsp_out_o.addr = llc_req_in.addr;
+                    llc_rsp_out_o.req_id = llc_req_in.req_id;
+                    llc_rsp_out_o.dest_id = llc_req_in.req_id;
+                    llc_rsp_out_valid_int = 1'b1;
+                    if (states_buf[way] == `SHARED || states_buf[way] == `SD) begin
+                        wr_en_sharers_buf = 1'b1;
+                        sharers_buf_wr_data = sharers_buf[way] & ~(1 << llc_req_in.req_id);
+                        if (states_buf[way] == `SHARED && sharers_buf_wr_data == 0) begin
+                            states_buf_wr_data = `VALID;
+                            wr_en_states_buf = 1'b1;
+                        end
+                    end else if (states_buf[way] == `EXCLUSIVE && owners_buf[way] == llc_req_in.req_id) begin
+                        wr_en_states_buf = 1'b1;
                         states_buf_wr_data = `VALID;
-                        wr_en_states_buf = 1'b1; 
                     end
-                end else if (states_buf[way] == `EXCLUSIVE && owners_buf[way] == llc_req_in.req_id) begin 
-                    wr_en_states_buf = 1'b1; 
-                    states_buf_wr_data = `VALID; 
-                end 
+                end
 `ifdef STATS_ENABLE
                 if (stats_new) begin
                     llc_stats_o = ~((states_buf[way] == `INVALID) || evict);
@@ -1025,26 +1039,33 @@ module llc_process_request(
 `endif
             end
             REQ_PUTM : begin 
-                llc_rsp_out_o.coh_msg = `RSP_PUTACK; 
-                llc_rsp_out_o.addr = llc_req_in.addr; 
-                llc_rsp_out_o.req_id = llc_req_in.req_id; 
-                llc_rsp_out_o.dest_id = llc_req_in.req_id;
-                llc_rsp_out_valid_int = 1'b1; 
-                if (states_buf[way] == `SHARED || states_buf[way] == `SD) begin 
-                    sharers_buf_wr_data = sharers_buf[way] & ~(1 << llc_req_in.req_id);
-                    wr_en_sharers_buf = 1'b1;
-                    if (states_buf[way] == `SHARED && sharers_buf_wr_data == 0) begin 
-                        states_buf_wr_data = `VALID;
-                        wr_en_states_buf = 1'b1; 
-                    end
-                end else if (states_buf[way] == `EXCLUSIVE || states_buf[way] == `MODIFIED) begin 
-                    if (owners_buf[way] == llc_req_in.req_id) begin 
-                        wr_en_states_buf = 1'b1; 
-                        states_buf_wr_data = `VALID;
-                        wr_en_lines_buf = 1'b1; 
-                        lines_buf_wr_data = llc_req_in.line;
-                        wr_en_dirty_bits_buf = 1'b1;
-                        dirty_bits_buf_wr_data = 1'b1;
+                if (put_to_fwd_owner) begin
+                    set_req_stall = 1'b1;
+                    set_req_in_stalled_valid = 1'b1;
+                    set_req_in_stalled = 1'b1;
+                    update_req_in_stalled = 1'b1;
+                end else begin
+                    llc_rsp_out_o.coh_msg = `RSP_PUTACK;
+                    llc_rsp_out_o.addr = llc_req_in.addr;
+                    llc_rsp_out_o.req_id = llc_req_in.req_id;
+                    llc_rsp_out_o.dest_id = llc_req_in.req_id;
+                    llc_rsp_out_valid_int = 1'b1;
+                    if (states_buf[way] == `SHARED || states_buf[way] == `SD) begin
+                        sharers_buf_wr_data = sharers_buf[way] & ~(1 << llc_req_in.req_id);
+                        wr_en_sharers_buf = 1'b1;
+                        if (states_buf[way] == `SHARED && sharers_buf_wr_data == 0) begin
+                            states_buf_wr_data = `VALID;
+                            wr_en_states_buf = 1'b1;
+                        end
+                    end else if (states_buf[way] == `EXCLUSIVE || states_buf[way] == `MODIFIED) begin
+                        if (owners_buf[way] == llc_req_in.req_id) begin
+                            wr_en_states_buf = 1'b1;
+                            states_buf_wr_data = `VALID;
+                            wr_en_lines_buf = 1'b1;
+                            lines_buf_wr_data = llc_req_in.line;
+                            wr_en_dirty_bits_buf = 1'b1;
+                            dirty_bits_buf_wr_data = 1'b1;
+                        end
                     end
                 end
 `ifdef STATS_ENABLE

@@ -9,3 +9,5 @@ INCA_libs
 *.err
 *.diag
 xcelium.d
+.mcp.json
+.claude

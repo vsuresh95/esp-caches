@@ -24,7 +24,10 @@ module l2_input_decoder (
     input logic ongoing_atomic, 
     input line_addr_t rsp_in_addr, 
     input line_addr_t fwd_in_addr, 
+    input line_addr_t fwd_in_addr_raw, 
+    input coh_msg_t rsp_in_coh_msg, 
     input addr_t cpu_req_addr, 
+    input hprot_t cpu_req_hprot,
 
     output logic do_flush, 
     output logic do_rsp, 
@@ -96,7 +99,11 @@ module l2_input_decoder (
                 do_flush_next = 1'b1;
                 set_ongoing_flush = 1'b1; 
                 l2_flush_ready_int = 1'b1; 
-            end else if (l2_rsp_in_valid_int && reqs_cnt != `N_REQS) begin
+            // a PUTACK ahead of a forward already waiting for the same line would
+            // free the entry that has to answer it
+            end else if (l2_rsp_in_valid_int && reqs_cnt != `N_REQS
+                         && !(rsp_in_coh_msg == `RSP_PUTACK && l2_fwd_in_valid_int
+                              && !fwd_stall && fwd_in_addr_raw == rsp_in_addr)) begin
                 do_rsp_next = 1'b1; 
                 l2_rsp_in_ready_int = 1'b1; 
             end else if ((l2_fwd_in_valid_int && !fwd_stall) || fwd_stall_ended) begin 
@@ -123,7 +130,13 @@ module l2_input_decoder (
                     flush_done = 1'b1; 
                 end 
             end else if ((l2_cpu_req_valid_int || set_conflict)  && !evict_stall 
-                && (reqs_cnt != 0 || ongoing_atomic) 
+                // ongoing_atomic only frees a slot for a DATA request; an
+                // instruction fetch allocates one and needs reqs_cnt != 0
+                && (reqs_cnt != 0 || (ongoing_atomic
+`ifdef LLSC
+                                      && cpu_req_hprot == `DATA
+`endif
+                                     ))
 `ifdef LLSC
                 && !ongoing_atomic_set_conflict_instr
 `endif                

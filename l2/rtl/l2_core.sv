@@ -86,6 +86,7 @@ module l2_core(
     logic wr_en_lines_buf, wr_en_tags_buf, wr_en_states_buf, wr_en_hprots_buf;
     logic wr_rst, wr_en_state, wr_en_line, wr_en_evict_way, rd_en;
     logic ongoing_atomic_set_conflict_instr, set_ongoing_atomic_set_conflict_instr, clr_ongoing_atomic_set_conflict_instr;
+    logic set_conflict_nonatomic;
     logic [2:0] reqs_op_code;
     logic [`L2_SET_BITS:0] flush_set;
     logic [`L2_WAY_BITS:0] flush_way;
@@ -94,13 +95,15 @@ module l2_core(
     logic lr_to_xmw;  //allow forwards to be served between RISC-V LR/SC
 
     addr_t cpu_req_addr;
+    hprot_t cpu_req_hprot;
     mix_msg_t fwd_in_coh_msg;
+    coh_msg_t rsp_in_coh_msg;
     bresp_t l2_bresp_o;
     l2_set_t set;
     l2_set_t set_in;
     l2_way_t empty_way, way_hit, way_hit_next, way;
     l2_way_t wr_data_evict_way, rd_data_evict_way, evict_way_buf;
-    line_addr_t rsp_in_addr, fwd_in_addr;
+    line_addr_t rsp_in_addr, fwd_in_addr, fwd_in_addr_raw;
     reqs_buf_t reqs[`N_REQS];
 
     byte_offset_t b_off_in;
