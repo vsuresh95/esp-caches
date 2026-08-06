@@ -70,6 +70,22 @@ module esp_caches_tb;
     localparam int IN_LINES   = (N_ACC > 0) ? N_ACC * IN_PER_ACC : 0;
     localparam int TOT_LINES  = CPU_LINES + SH_LINES + IN_LINES;
 
+    // Region for the directed CAS scenarios: SC_TAGS distinct tags on each of
+    // SC_SETS consecutive LLC sets, so one LLC set (or one L2 set) can be filled
+    // and overflowed on demand. LLC_SETS-strided, hence one L2 set per s as well.
+    localparam int SC_TAGS = ((`LLC_WAYS > `L2_WAYS) ? `LLC_WAYS : `L2_WAYS) + 2;
+    localparam int SC_SETS = 8;
+    localparam int SC_S_CAS   = 0;   // target + LLC-way fillers
+    localparam int SC_S_LOCK  = 1;   // lock lines every accelerator contends for
+    localparam int SC_S_COH   = 2;   // target + L2-way conflict lines
+    localparam int SC_S_WOFF  = 3;   // word-offset walk
+    localparam int SC_S_BURST = 4;   // 4 consecutive lines, sets 4..7
+    localparam int N_LOCK     = 4;
+    // clear of the sets the CPU pools (0..SETS_USED-1) and the hot DMA band use
+    localparam int SC_SET0    = 200;
+    localparam int SC_OFF = ((N_ACC * ACC_LINES + SH_LINES + IN_LINES + `LLC_SETS - 1)
+                             / `LLC_SETS) * `LLC_SETS;
+
     localparam int LH_DEPTH = 16;   // golden images kept per line
 
     // Interconnect and memory timing
@@ -113,6 +129,11 @@ module esp_caches_tb;
     int          cfg_pct_hot     = 50;         // chance of picking a contended line
     int          cfg_hot_lines   = 24;
     int          cfg_pct_dma_wr  = 50;
+    int          cfg_pct_dma_cas = 15;   // share of accelerator ops that are a CAS
+    int          cfg_pct_cas_lock = 20;  // share that take the contended lock lines
+    int          cfg_pct_cas_dir  = 20;  // share of acc0 ops that run a directed scenario
+    int          cfg_cas_scen     = -1;  // -1 = cycle through them, else force one
+    int          cfg_cas_burst    = 6;   // CAS ops per back-to-back / flush burst
     int          cfg_final_flush = 1;
     int          cfg_stall_pct   = 15;         // receiver backpressure
     int          cfg_mem_stall   = 15;         // chance per cycle of a mem_req stall burst
@@ -199,6 +220,10 @@ module esp_caches_tb;
         return (DMA_BASE >> `OFFSET_BITS) + N_ACC * ACC_LINES + SH_LINES + j;
     endfunction
 
+    function automatic line_addr_t sc_line_addr(int t, int s);
+        return (DMA_BASE >> `OFFSET_BITS) + SC_OFF + t * `LLC_SETS + SC_SET0 + s;
+    endfunction
+
     function automatic line_addr_t any_line_addr(int idx);
         if (idx < CPU_LINES)                 return cpu_line_addr(idx);
         else if (idx < CPU_LINES + SH_LINES) return sh_line_addr(idx - CPU_LINES);
@@ -225,6 +250,12 @@ module esp_caches_tb;
 
     line_t dma_gold [DMA_LINES];
 
+    // Directed-scenario lines. Every write to one is sequenced by the scenario
+    // engine or applied by the CAS monitor in LLC reply order, so unlike the
+    // randomized regions these have a single exact expected value at all times.
+    line_t sc_gold [SC_TAGS][SC_SETS];
+    int    sc_lock_own [N_LOCK];   // accelerator holding each lock, -1 = free
+
     line_t mem [longint];                   // backing store, lazily filled
     int    idx_of_line [longint];           // line address -> golden line index
 
@@ -240,6 +271,12 @@ module esp_caches_tb;
     int      max_stale = 0;   // deepest image a read legitimately returned
     longint  n_evict_dirty_nv = 0, n_evict_dropped = 0, n_dma_evict_dirty = 0;
     longint  n_dma_shared = 0, n_dma_inbuf = 0, n_flush = 0;
+    longint  n_dma_cas_hit = 0, n_dma_cas_miss = 0;
+    longint  n_cas_evict = 0, n_cas_recall_em = 0, n_cas_recall_ssd = 0, n_cas_mem = 0;
+    longint  n_cas_rp_wait = 0, n_cas_lock_acq = 0, n_cas_lock_rel = 0, n_cas_lock_busy = 0;
+    longint  n_cas_wb = 0, n_cas_scen0_evict = 0;
+    longint  n_cas_scen [16];
+    longint  n_cas_woff [`WORDS_PER_LINE];
     longint  ops_done = 0;
     longint  last_progress = 0;
     logic    draining = 1'b0;
@@ -253,6 +290,20 @@ module esp_caches_tb;
     string  acc_op    [N_ACC_A];
     longint acc_alive [N_ACC_A];
     longint acc_done  [N_ACC_A];
+
+    // Mailbox the directed-scenario engine uses to put one L2 into a chosen
+    // coherence state on a scenario line. Kinds: 1 read, 2 store + read-back,
+    // 3 LR, wait for sc_go, SC, 4 read L2_WAYS conflicting lines, 5 posted store.
+    int          sc_cmd     [N_CPU];   // 0 = none; the CPU agent clears it when done
+    int          sc_cmd_t   [N_CPU];
+    int          sc_cmd_s   [N_CPU];
+    int          sc_cmd_w   [N_CPU];
+    logic [63:0] sc_cmd_dat [N_CPU];
+    bit          sc_lr_done [N_CPU];
+    bit          sc_go      [N_CPU];
+    bit          sc_cmd_ok  [N_CPU];   // store-conditional result
+    bit          sc_engine_busy;       // a CPU agent may not retire while set
+    bit          sc_fill_busy;         // a filler's golden value is ahead of the LLC
 
     // Handshake completion sampled where the DUT samples it. Agents drive on the
     // negative edge, so a ready derived combinationally from their own valid
@@ -313,7 +364,7 @@ module esp_caches_tb;
     int         dbg_rso_link_cnt   [N_CPU];
 
     function automatic bit dma_line_known(line_addr_t la);
-        return (la >= dma_line_addr(0)) && (la < dma_line_addr(DMA_LINES + SH_LINES));
+        return (la >= dma_line_addr(0)) && (la < sc_line_addr(SC_TAGS, 0));
     endfunction
 
     function automatic line_t mem_read(line_addr_t la);
@@ -398,6 +449,7 @@ module esp_caches_tb;
     word_offset_t     llc_req_in_data_valid_words;
     logic             llc_req_in_valid;
     mix_msg_t         llc_dma_req_in_data_coh_msg;
+    logic             llc_dma_req_in_data_atomic;
     logic [1:0]       llc_dma_req_in_data_hprot;
     line_addr_t       llc_dma_req_in_data_addr;
     line_t            llc_dma_req_in_data_line;
@@ -437,6 +489,7 @@ module esp_caches_tb;
     word_offset_t     llc_rsp_out_data_word_offset;
     logic             llc_dma_rsp_out_valid;
     coh_msg_t         llc_dma_rsp_out_data_coh_msg;
+    logic             llc_dma_rsp_out_data_atomic;
     line_addr_t       llc_dma_rsp_out_data_addr;
     line_t            llc_dma_rsp_out_data_line;
     invack_cnt_t      llc_dma_rsp_out_data_invack_cnt;
@@ -580,6 +633,7 @@ module esp_caches_tb;
         .llc_req_in_data_valid_words      (llc_req_in_data_valid_words),
         .llc_req_in_valid                 (llc_req_in_valid),
         .llc_dma_req_in_data_coh_msg      (llc_dma_req_in_data_coh_msg),
+        .llc_dma_req_in_data_atomic       (llc_dma_req_in_data_atomic),
         .llc_dma_req_in_data_hprot        (llc_dma_req_in_data_hprot),
         .llc_dma_req_in_data_addr         (llc_dma_req_in_data_addr),
         .llc_dma_req_in_data_line         (llc_dma_req_in_data_line),
@@ -617,6 +671,7 @@ module esp_caches_tb;
         .llc_rsp_out_data_word_offset     (llc_rsp_out_data_word_offset),
         .llc_dma_rsp_out_valid            (llc_dma_rsp_out_valid),
         .llc_dma_rsp_out_data_coh_msg     (llc_dma_rsp_out_data_coh_msg),
+        .llc_dma_rsp_out_data_atomic      (llc_dma_rsp_out_data_atomic),
         .llc_dma_rsp_out_data_addr        (llc_dma_rsp_out_data_addr),
         .llc_dma_rsp_out_data_line        (llc_dma_rsp_out_data_line),
         .llc_dma_rsp_out_data_invack_cnt  (llc_dma_rsp_out_data_invack_cnt),
@@ -942,6 +997,7 @@ module esp_caches_tb;
         tb_dma_req_t p;
         p = tb_dma_req_t'(dreq_l_out);
         llc_dma_req_in_data_coh_msg     = p.coh_msg;
+        llc_dma_req_in_data_atomic      = p.atomic;
         llc_dma_req_in_data_hprot       = {1'b0, p.hprot};
         llc_dma_req_in_data_addr        = p.addr;
         llc_dma_req_in_data_line        = p.line;
@@ -959,6 +1015,7 @@ module esp_caches_tb;
     always_comb begin
         tb_dma_rsp_t d;
         d.coh_msg     = llc_dma_rsp_out_data_coh_msg;
+        d.atomic      = llc_dma_rsp_out_data_atomic;
         d.addr        = llc_dma_rsp_out_data_addr;
         d.line        = llc_dma_rsp_out_data_line;
         d.invack_cnt  = llc_dma_rsp_out_data_invack_cnt;
@@ -1356,6 +1413,81 @@ module esp_caches_tb;
                 rsv_maybe = 0;
             endtask
 
+            // Scenario lines have one exact expected value, so a read of one is
+            // checked against it rather than against an image history. word_only
+            // is for a read the engine deliberately races an atomic against: the
+            // accelerator owns word 0 and the CPU the rest, so only its own words
+            // are still known.
+            task automatic sc_read(int t, int s, int w, string what, bit word_only = 0);
+                addr_t a;
+                line_t obs, exp;
+                a   = (sc_line_addr(t, s) << `OFFSET_BITS) + w * `BYTES_PER_WORD;
+                put_req(`READ, `WORD_64, `DATA, a, '0, '0);
+                get_rd_rsp(obs);
+                exp = sc_gold[t][s];
+                if (word_only) begin
+                    obs = obs[`BITS_PER_WORD*w +: `BITS_PER_WORD];
+                    exp = exp[`BITS_PER_WORD*w +: `BITS_PER_WORD];
+                end
+                if (obs !== exp)
+                    note_error($sformatf(
+                        "cpu%0d %s scenario line 0x%07x (t %0d s %0d)\n               observed = %032x\n               expected = %032x",
+                        c, what, sc_line_addr(t, s), t, s, obs, exp));
+                n_cpu_rd++;
+            endtask
+
+            task automatic do_sc_cmd();
+                addr_t  a;
+                bresp_t b;
+                line_t  obs;
+                a = (sc_line_addr(sc_cmd_t[c], sc_cmd_s[c]) << `OFFSET_BITS)
+                    + sc_cmd_w[c] * `BYTES_PER_WORD;
+                cpu_op[c] = $sformatf("sc cmd %0d addr 0x%08x", sc_cmd[c], a);
+                // any pending reservation of this CPU's own would confuse the
+                // L2 state the engine is asking for
+                clear_rsv();
+                case (sc_cmd[c])
+                    1 : sc_read(sc_cmd_t[c], sc_cmd_s[c], sc_cmd_w[c], "scenario read");
+                    2 : begin
+                        put_req(`WRITE, `WORD_64, `DATA, a, sc_cmd_dat[c], '0);
+                        n_cpu_wr++;
+                        sc_read(sc_cmd_t[c], sc_cmd_s[c], sc_cmd_w[c], "scenario read-back");
+                    end
+                    3 : begin
+                        put_req(`READ_ATOMIC, `WORD_64, `DATA, a, '0, '0);
+                        get_rd_rsp(obs);
+                        if (obs !== sc_gold[sc_cmd_t[c]][sc_cmd_s[c]])
+                            note_error($sformatf(
+                                "cpu%0d scenario LR line 0x%07x\n               observed = %032x\n               expected = %032x",
+                                c, sc_line_addr(sc_cmd_t[c], sc_cmd_s[c]), obs,
+                                sc_gold[sc_cmd_t[c]][sc_cmd_s[c]]));
+                        n_cpu_lr++;
+                        sc_lr_done[c] = 1'b1;
+                        while (!sc_go[c]) begin
+                            @(negedge clk);
+                            cpu_alive[c] = cycles;
+                            cpu_done[c]  = cycles;
+                        end
+                        put_req(`WRITE_ATOMIC, `WORD_64, `DATA, a, sc_cmd_dat[c], '0);
+                        get_bresp(b);
+                        sc_cmd_ok[c] = (b == `BRESP_EXOKAY);
+                        if (sc_cmd_ok[c]) n_cpu_sc_ok++; else n_cpu_sc_fail++;
+                        rsv_maybe = 0;
+                        rsv_idx   = -1;
+                    end
+                    4 : for (int k = 1; k <= `L2_WAYS; k++)
+                            sc_read(sc_cmd_t[c] + k, sc_cmd_s[c], 0, "scenario conflict read");
+                    6 : sc_read(sc_cmd_t[c], sc_cmd_s[c], sc_cmd_w[c], "scenario racing read", 1);
+                    default : begin
+                        put_req(`WRITE, `WORD_64, `DATA, a, sc_cmd_dat[c], '0);
+                        n_cpu_wr++;
+                    end
+                endcase
+                cpu_op[c]   = "idle";
+                cpu_done[c] = cycles;
+                sc_cmd[c]   = 0;
+            endtask
+
             task automatic do_flush();
                 clear_rsv();
                 l2_flush_data[c]  = (rrange(4) != 0);   // mostly all, sometimes data-only
@@ -1510,7 +1642,19 @@ module esp_caches_tb;
 
                 forever begin
                     int r;
+                    if (sc_cmd[c] != 0) begin
+                        do_sc_cmd();
+                        continue;
+                    end
                     if (draining) begin
+                        // a scenario still in flight may yet post a command
+                        if (sc_engine_busy) begin
+                            cpu_op[c] = "waiting for the scenario engine";
+                            @(negedge clk);
+                            cpu_alive[c] = cycles;
+                            cpu_done[c]  = cycles;
+                            continue;
+                        end
                         clear_rsv();
                         break;
                     end
@@ -1608,9 +1752,10 @@ module esp_caches_tb;
             endfunction
 
             task automatic put_dma_req(mix_msg_t msg, logic hp, line_addr_t a, line_t ln,
-                                       int woff, int vwords);
+                                       int woff, int vwords, logic atomic = 1'b0);
                 tb_dma_req_t p;
                 p.coh_msg     = msg;
+                p.atomic      = atomic;
                 p.hprot       = hp;
                 p.addr        = a;
                 p.line        = ln;
@@ -1849,6 +1994,458 @@ module esp_caches_tb;
                 if (shared) n_dma_shared++;
             endtask
 
+            // A compare-and-swap on one 64-bit word. The accelerator is the only
+            // writer of both the region it owns and its chunk of the shared
+            // block, so what is there is known exactly and the reply can be
+            // checked against it; the shared block is the interesting one,
+            // because the CPUs read it and so the atomic has to fight its way
+            // through recalls and evictions like any other request.
+            task automatic do_dma_atomic();
+                int          base_k, woff64, woff, idx;
+                bit          shared, want_match;
+                line_addr_t  la;
+                line_t       req_line, img;
+                logic [63:0] cur, cmp, swp, got;
+                tb_dma_rsp_t d;
+
+                shared = (SH_LINES > 0) && (rrange(100) < cfg_pct_shared);
+                woff64 = rrange(DMA_WPL / 2);       // 64-bit aligned, always
+                woff   = 2 * woff64;
+                idx    = 0;
+                if (shared) begin
+                    base_k = m * SH_PER_ACC + (rrange(SH_PER_ACC - 1) % SETS_USED);
+                    la     = sh_line_addr(base_k);
+                    idx    = CPU_LINES + base_k;
+                    img    = gold_newest(idx);
+                end else begin
+                    base_k = rrange(ACC_LINES);
+                    la     = dma_line_addr(m * ACC_LINES + base_k);
+                    img    = dma_gold[m * ACC_LINES + base_k];
+                end
+                cur = img[64*woff64 +: 64];
+
+                // Half of them compare against what is really there, so the
+                // swap has to happen; the rest must leave the word alone
+                want_match = (rrange(2) == 0);
+                cmp = want_match ? cur : (cur ^ 64'd1);
+                swp = {rnd(), rnd()};
+
+                req_line          = '0;
+                req_line[63:0]    = cmp;      // compare word
+                req_line[127:64]  = swp;      // swap word
+
+                // no dma_rsp_lock: a one-flit atomic may overlap another
+                // accelerator's, and its reply is routed by req_id
+                port_get(dma_lock);
+                expect_drsp = 1'b1;
+                put_dma_req(`REQ_DMA_WRITE_BURST, 1'b1, la, req_line, woff, 1, 1'b1);
+                dma_lock.put(1);
+
+                get_dma_rsp(d);
+                expect_drsp = 1'b0;
+
+                if (d.coh_msg !== `RSP_DATA_DMA)
+                    note_error($sformatf("acc%0d atomic 0x%07x: coh_msg %0d, expected RSP_DATA_DMA",
+                                         m, la, d.coh_msg));
+                if (d.atomic !== 1'b1)
+                    note_error($sformatf("acc%0d atomic 0x%07x: reply not marked atomic", m, la));
+                if (d.addr !== la)
+                    note_error($sformatf("acc%0d atomic: addr 0x%07x, expected 0x%07x",
+                                         m, d.addr, la));
+                got = d.line[63:0];
+                if (got !== cur)
+                    note_error($sformatf(
+                        "acc%0d atomic 0x%07x word %0d: returned %016x, expected %016x",
+                        m, la, woff64, got, cur));
+
+                if (want_match) begin
+                    img[64*woff64 +: 64] = swp;
+                    if (shared) gold_push(idx, img);
+                    else        dma_gold[m * ACC_LINES + base_k] = img;
+                    n_dma_cas_hit++;
+                end else begin
+                    n_dma_cas_miss++;
+                end
+            endtask
+
+            // ----------------------------------------------------------
+            // Directed CAS scenarios. Unlike the randomized regions, the
+            // scenario lines have one exact expected value at every moment,
+            // so a reply can be checked rather than matched against a history.
+            // ----------------------------------------------------------
+
+            // A single-flit atomic may be in flight while another accelerator's
+            // is, so only the request port is serialized. A burst may not: the
+            // wrapper delivers one as a single NoC packet and the LLC decoder
+            // would take an interleaved request for the burst's next beat.
+            task automatic sc_cas(int t, int s, int w,
+                                  logic [63:0] cmp, logic [63:0] swp,
+                                  output logic [63:0] got);
+                line_addr_t  la;
+                line_t       req_line;
+                tb_dma_rsp_t d;
+                la               = sc_line_addr(t, s);
+                req_line         = '0;
+                req_line[`BITS_PER_WORD-1:0]                    = cmp;
+                req_line[2*`BITS_PER_WORD-1 -: `BITS_PER_WORD]  = swp;
+                port_get(dma_lock);
+                expect_drsp = 1'b1;
+                put_dma_req(`REQ_DMA_WRITE_BURST, 1'b1, la, req_line,
+                            w * (`BITS_PER_WORD / `DMA_BITS_PER_WORD), 1, 1'b1);
+                dma_lock.put(1);
+                get_dma_rsp(d);
+                expect_drsp = 1'b0;
+                if (d.coh_msg !== `RSP_DATA_DMA || d.atomic !== 1'b1 || d.addr !== la)
+                    note_error($sformatf("acc%0d cas 0x%07x: msg %0d atomic %0b addr 0x%07x",
+                                         m, la, d.coh_msg, d.atomic, d.addr));
+                // one word, at offset 0: the wrapper reads the tail flit's position
+                // out of invack_cnt[`DMA_WORD_BITS:1]
+                if (d.word_offset !== 0 || d.invack_cnt[0] !== 1'b1
+                    || d.invack_cnt[`DMA_WORD_BITS:1] !== 0)
+                    note_error($sformatf("acc%0d cas 0x%07x: word_offset %0d invack 0x%01x",
+                                         m, la, d.word_offset, d.invack_cnt));
+                got = d.line[`BITS_PER_WORD-1:0];
+                n_cas_woff[w]++;
+            endtask
+
+            task automatic sc_dma_wburst(int t, int s0, int nl);
+                line_t d;
+                for (int b = 0; b < nl; b++) begin
+                    for (int w = 0; w < `BITS_PER_LINE / 32; w++) d[32*w +: 32] = rnd();
+                    sc_gold[t][s0 + b] = d;
+                end
+                port_get(dma_lock);
+                for (int b = 0; b < nl; b++)
+                    put_dma_req(`REQ_DMA_WRITE_BURST, (b == nl - 1), sc_line_addr(t, s0) + b,
+                                sc_gold[t][s0 + b], 0, DMA_WPL - 1);
+                dma_lock.put(1);
+                n_dma_wr++;
+            endtask
+
+            task automatic sc_dma_rburst(int t, int s0, int nl);
+                line_t       req_line;
+                tb_dma_rsp_t d;
+                req_line = '0;
+                req_line[`BITS_PER_LINE-1 -: `ADDR_BITS] = nl * DMA_WPL;
+                port_get(dma_rsp_lock);
+                port_get(dma_lock);
+                expect_drsp = 1'b1;
+                put_dma_req(`REQ_DMA_READ_BURST, 1'b0, sc_line_addr(t, s0), req_line, 0, 0);
+                dma_lock.put(1);
+                for (int b = 0; b < nl; b++) begin
+                    get_dma_rsp(d);
+                    if (d.line !== sc_gold[t][s0 + b])
+                        note_error($sformatf(
+                            "acc%0d read back scenario line 0x%07x (t %0d s %0d)\n               observed = %032x\n               expected = %032x",
+                            m, sc_line_addr(t, s0) + b, t, s0 + b, d.line, sc_gold[t][s0 + b]));
+                end
+                expect_drsp = 1'b0;
+                dma_rsp_lock.put(1);
+                n_dma_rd++;
+            endtask
+
+            task automatic sc_wait(int n);
+                repeat (n) begin
+                    @(negedge clk);
+                    acc_alive[m] = cycles;
+                    acc_done[m]  = cycles;
+                end
+            endtask
+
+            task automatic sc_cpu(int c, int kind, int t, int s, int w, logic [63:0] dat);
+                sc_cmd_t[c]   = t;
+                sc_cmd_s[c]   = s;
+                sc_cmd_w[c]   = w;
+                sc_cmd_dat[c] = dat;
+                sc_lr_done[c] = 1'b0;
+                sc_go[c]      = 1'b0;
+                sc_cmd_ok[c]  = 1'b0;
+                sc_cmd[c]     = kind;
+            endtask
+
+            task automatic sc_cpu_wait(int c);
+                while (sc_cmd[c] != 0) sc_wait(1);
+            endtask
+
+            // The queue try-lock an accelerator's AMU builds out of the CAS. Every
+            // accelerator races for the same words, so mutual exclusion is a real
+            // property here and not an assumption; the monitor holds the invariant.
+            task automatic do_cas_lock();
+                int          t;
+                logic [63:0] me, got;
+                // lock t lives in word t mod WORDS_PER_LINE, so the contended
+                // traffic walks every word offset as well
+                t  = rrange(N_LOCK);
+                me = 64'd1 + m;
+                sc_cas(t, SC_S_LOCK, t % `WORDS_PER_LINE, 64'd0, me, got);
+                if (got !== 64'd0) return;          // held by someone else
+                sc_wait(rrange(8));
+                sc_cas(t, SC_S_LOCK, t % `WORDS_PER_LINE, me, 64'd0, got);
+                if (got !== me)
+                    note_error($sformatf("acc%0d released lock %0d but the word held %016x, not %016x",
+                                         m, t, got, me));
+            endtask
+
+            task automatic run_cas_scenario();
+                int          sc, c;
+                longint      t_mark;
+                logic [63:0] cur, swp, got, v1;
+
+                sc = (cfg_cas_scen >= 0) ? cfg_cas_scen : rrange(13);
+                if (N_CPU < 2 && (sc == 3 || sc == 4 || sc == 12)) sc = 2;
+                n_cas_scen[sc]++;
+                c = rrange(N_CPU);
+                acc_op[m] = $sformatf("cas scenario %0d", sc);
+                sc_engine_busy = 1'b1;
+
+                case (sc)
+                    // A1: fill the target's LLC set with dirty lines, so the atomic
+                    // has to run DMA_EVICT before it can allocate. The victim is
+                    // picked round-robin, so which of the LLC_WAYS+1 lines competing
+                    // for the set is out when the atomic arrives is not fixed.
+                    0 : begin
+                        sc_fill_busy = 1'b1;
+                        for (int k = 1; k <= `LLC_WAYS + 1; k++) sc_dma_wburst(k, SC_S_CAS, 1);
+                        // a read behind the writes proves the LLC has taken them all
+                        sc_dma_rburst(1, SC_S_CAS, 1);
+                        sc_fill_busy = 1'b0;
+                        t_mark = n_cas_evict;
+                        cur = sc_gold[0][SC_S_CAS][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_CAS, 0, cur, swp, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas into a full LLC set returned %016x, expected %016x",
+                                m, got, cur));
+                        if (n_cas_evict != t_mark) n_cas_scen0_evict++;
+                        // whatever was evicted can only answer these from memory
+                        for (int k = 1; k <= `LLC_WAYS + 1; k++) sc_dma_rburst(k, SC_S_CAS, 1);
+                        sc_dma_rburst(0, SC_S_CAS, 1);
+                    end
+
+                    // A2: the L2 holds it MODIFIED and dirty, so the word the CAS
+                    // must compare against is the recalled one, not the LLC's copy
+                    1 : begin
+                        // the write has to be in the LLC before the CPU caches the
+                        // line, or it lands on top of the CPU's store
+                        sc_dma_wburst(0, SC_S_COH, 1);
+                        sc_dma_rburst(0, SC_S_COH, 1);
+                        v1 = {rnd(), rnd()};
+                        sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0] = v1;
+                        sc_cpu(c, 2, 0, SC_S_COH, 0, v1);
+                        sc_cpu_wait(c);
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_COH, 0, v1, swp, got);
+                        if (got !== v1)
+                            note_error($sformatf(
+                                "acc%0d cas after a recall from l2%0d returned %016x, not the dirty word %016x",
+                                m, c, got, v1));
+                        sc_dma_rburst(0, SC_S_COH, 1);
+                    end
+
+                    // A2, clean: the L2 read it, so the LLC holds it EXCLUSIVE
+                    2 : begin
+                        sc_cpu(c, 1, 0, SC_S_COH, 0, '0);
+                        sc_cpu_wait(c);
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas after an EXCLUSIVE recall returned %016x, expected %016x",
+                                m, got, cur));
+                    end
+
+                    // A3: every L2 shares it, so the CAS drives the invalidate walk
+                    3 : begin
+                        for (int k = 0; k < N_CPU; k++) begin
+                            sc_cpu(k, 1, 0, SC_S_COH, 0, '0);
+                            sc_cpu_wait(k);
+                        end
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas after a SHARED recall returned %016x, expected %016x",
+                                m, got, cur));
+                    end
+
+                    // A3, SD: one L2 wrote it and another then read it
+                    4 : begin
+                        v1 = {rnd(), rnd()};
+                        sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0] = v1;
+                        sc_cpu(0, 2, 0, SC_S_COH, 0, v1);
+                        sc_cpu_wait(0);
+                        sc_cpu(1, 1, 0, SC_S_COH, 0, '0);
+                        sc_cpu_wait(1);
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_COH, 0, v1, swp, got);
+                        if (got !== v1)
+                            note_error($sformatf(
+                                "acc%0d cas after an SD recall returned %016x, not the dirty word %016x",
+                                m, got, v1));
+                    end
+
+                    // A4: the recall lands on an L2 sitting on its own reservation.
+                    // The CPU owns word 1 and the accelerator word 0, so the two
+                    // orders of the swap and the store agree on the final line.
+                    5 : begin
+                        v1  = {rnd(), rnd()};
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cpu(c, 3, 0, SC_S_COH, 1, v1);
+                        while (!sc_lr_done[c]) sc_wait(1);
+                        fork
+                            begin
+                                // long enough that the recall is certainly sitting
+                                // on the L2 before its store-conditional issues
+                                sc_wait(150 + rrange(200));
+                                sc_go[c] = 1'b1;
+                            end
+                            sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        join
+                        sc_cpu_wait(c);
+                        if (sc_cmd_ok[c])
+                            sc_gold[0][SC_S_COH][`BITS_PER_WORD +: `BITS_PER_WORD] = v1;
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas against an L2 holding a reservation returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(0, SC_S_COH, 1);
+                    end
+
+                    // A4: the owning L2 is pushing the line out with a PUT while
+                    // the recall for the same line is on its way to it
+                    6 : begin
+                        v1 = {rnd(), rnd()};
+                        sc_gold[0][SC_S_COH][`BITS_PER_WORD +: `BITS_PER_WORD] = v1;
+                        sc_cpu(c, 2, 0, SC_S_COH, 1, v1);
+                        sc_cpu_wait(c);
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cpu(c, 4, 0, SC_S_COH, 0, '0);
+                        sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        sc_cpu_wait(c);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas racing an L2 eviction returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(0, SC_S_COH, 1);
+                    end
+
+                    // A7: a burst that has to recall a dirty L2 line first, with the
+                    // CAS right behind it, so the CAS waits out recall_pending
+                    7 : begin
+                        v1 = {rnd(), rnd()};
+                        sc_gold[1][SC_S_COH][`BITS_PER_WORD-1:0] = v1;
+                        sc_cpu(c, 2, 1, SC_S_COH, 0, v1);
+                        sc_cpu_wait(c);
+                        sc_dma_wburst(1, SC_S_COH, 1);
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas behind a pending recall returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(1, SC_S_COH, 1);
+                    end
+
+                    // A6: a CAS between a write burst and a read burst over the same
+                    // lines, then a burst across the set the other accelerators lock
+                    8 : begin
+                        sc_dma_wburst(0, SC_S_BURST, 4);
+                        cur = sc_gold[0][SC_S_BURST + 1][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cas(0, SC_S_BURST + 1, 0, cur, swp, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas inside a burst's lines returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(0, SC_S_BURST, 4);
+                        sc_dma_wburst(SC_TAGS - 1, 0, 4);
+                        sc_dma_rburst(SC_TAGS - 1, 0, 4);
+                    end
+
+                    // A10: every 64-bit word of the line, including the last, and a
+                    // compare that has to fail
+                    9 : begin
+                        for (int w = 0; w < `WORDS_PER_LINE; w++) begin
+                            cur = sc_gold[0][SC_S_WOFF][`BITS_PER_WORD*w +: `BITS_PER_WORD];
+                            swp = {rnd(), rnd()};
+                            sc_cas(0, SC_S_WOFF, w, cur, swp, got);
+                            if (got !== cur)
+                                note_error($sformatf(
+                                    "acc%0d cas word %0d returned %016x, expected %016x",
+                                    m, w, got, cur));
+                        end
+                        cur = sc_gold[0][SC_S_WOFF][`BITS_PER_WORD*(`WORDS_PER_LINE-1) +: `BITS_PER_WORD];
+                        sc_cas(0, SC_S_WOFF, `WORDS_PER_LINE - 1, cur ^ 64'd1, {rnd(), rnd()}, got);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d failing cas on the last word returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(0, SC_S_WOFF, 1);
+                    end
+
+                    // A9: no gap at all between one accelerator's atomics
+                    10 : for (int k = 0; k < cfg_cas_burst; k++) do_cas_lock();
+
+                    // A4: the invalidate walk reaches an L2 that has its own GETS
+                    // for the line outstanding, which is the only way into the L2's
+                    // FWD_STALL: a reservation in XMW deliberately lets a forward
+                    // through (see l2_reqs.sv L2_REQS_PEEK_FWD)
+                    12 : begin
+                        for (int k = 0; k + 1 < N_CPU; k++) begin
+                            sc_cpu(k, 1, 0, SC_S_COH, 0, '0);
+                            sc_cpu_wait(k);
+                        end
+                        // push it out of the last L2 so its read really misses
+                        sc_cpu(N_CPU - 1, 4, 0, SC_S_COH, 0, '0);
+                        sc_cpu_wait(N_CPU - 1);
+                        cur = sc_gold[0][SC_S_COH][`BITS_PER_WORD-1:0];
+                        swp = {rnd(), rnd()};
+                        sc_cpu(N_CPU - 1, 6, 0, SC_S_COH, `WORDS_PER_LINE - 1, '0);
+                        sc_wait(rrange(60));
+                        sc_cas(0, SC_S_COH, 0, cur, swp, got);
+                        sc_cpu_wait(N_CPU - 1);
+                        if (got !== cur)
+                            note_error($sformatf(
+                                "acc%0d cas racing an L2 fill returned %016x, expected %016x",
+                                m, got, cur));
+                        sc_dma_rburst(0, SC_S_COH, 1);
+                    end
+
+                    // A8: atomics that have to get through an LLC flush walk
+                    default : begin
+                        fork
+                            begin
+                                llc_cmd.get(1);
+                                llc_rst_tb_data  = 1'b1;
+                                llc_rst_tb_valid = 1'b1;
+                                forever begin
+                                    @(negedge clk);
+                                    if (llc_rst_xfer) break;
+                                end
+                                llc_rst_tb_valid = 1'b0;
+                                forever begin
+                                    @(negedge clk);
+                                    if (llc_rst_tb_done_valid) break;
+                                end
+                                llc_cmd.put(1);
+                                n_llc_flush++;
+                            end
+                            begin
+                                sc_wait(rrange(200));
+                                for (int k = 0; k < cfg_cas_burst; k++) do_cas_lock();
+                            end
+                        join
+                    end
+                endcase
+                sc_engine_busy = 1'b0;
+            endtask
+
             initial begin
                 rs           = (cfg_seed ^ (32'h3000_0000 + m * 32'h0002_2222)) | 32'h1;
                 dreq_a_v[m]  = 1'b0;
@@ -1864,8 +2461,17 @@ module esp_caches_tb;
                         @(negedge clk);
                         acc_alive[m] = cycles;
                     end
-                    if (rrange(100) < cfg_pct_dma_wr) do_dma_write();
-                    else                              do_dma_read();
+                    // a scenario started now would command a CPU agent that has
+                    // already retired, so the interlock has to be taken here
+                    if (draining) break;
+                    // one accelerator drives the directed scenarios; every one of
+                    // them contends for the lock lines
+                    if (m == 0 && rrange(100) < cfg_pct_cas_dir)
+                                                           run_cas_scenario();
+                    else if (rrange(100) < cfg_pct_cas_lock) do_cas_lock();
+                    else if (rrange(100) < cfg_pct_dma_cas)  do_dma_atomic();
+                    else if (rrange(100) < cfg_pct_dma_wr)   do_dma_write();
+                    else                                     do_dma_read();
                     my_xfers++;
                     ops_done++;
                     acc_done[m]   = cycles;
@@ -2063,10 +2669,115 @@ module esp_caches_tb;
     end
 
     // ------------------------------------------------------------------
+    // CAS monitor. The LLC serializes atomics, so requests and replies pair up
+    // in order and the word a reply carries is exactly what the next atomic on
+    // that word will find. That is what makes the lock lines checkable even
+    // though several accelerators write them.
+    // ------------------------------------------------------------------
+
+    typedef struct {
+        line_addr_t  addr;
+        logic [63:0] cmp;
+        logic [63:0] swp;
+        int          woff;
+        int          id;
+    } cas_rec_t;
+
+    cas_rec_t cas_q [$];
+
+    function automatic bit sc_decode(line_addr_t la, output int t, output int s);
+        longint d;
+        d = longint'(la) - longint'(sc_line_addr(0, 0));
+        if (d < 0) return 1'b0;
+        t = d / `LLC_SETS;
+        s = d % `LLC_SETS;
+        return (t < SC_TAGS) && (s < SC_SETS);
+    endfunction
+
+    task automatic cas_reply(line_addr_t la, int id, logic [63:0] got);
+        cas_rec_t r;
+        int t, s, w;
+        if (cas_q.size() == 0) begin
+            note_error($sformatf("atomic reply for 0x%07x with no atomic outstanding", la));
+            return;
+        end
+        r = cas_q.pop_front();
+        if (r.addr !== la || r.id != id) begin
+            note_error($sformatf(
+                "atomic reply 0x%07x id %0d does not match the outstanding request 0x%07x id %0d",
+                la, id, r.addr, r.id));
+            return;
+        end
+        if (!sc_decode(la, t, s)) return;
+        w = r.woff / (`BITS_PER_WORD / `DMA_BITS_PER_WORD);
+        if (got !== sc_gold[t][s][`BITS_PER_WORD*w +: `BITS_PER_WORD]) begin
+            note_error($sformatf(
+                "acc%0d cas on 0x%07x (t %0d s %0d word %0d) returned %016x, expected %016x",
+                id, la, t, s, w, got, sc_gold[t][s][`BITS_PER_WORD*w +: `BITS_PER_WORD]));
+            return;
+        end
+        if (got === r.cmp) begin
+            sc_gold[t][s][`BITS_PER_WORD*w +: `BITS_PER_WORD] = r.swp;
+            if (s == SC_S_LOCK && w == t % `WORDS_PER_LINE) begin
+                if (r.swp != 0) begin
+                    if (sc_lock_own[t] >= 0)
+                        note_error($sformatf("lock %0d taken by acc%0d while acc%0d holds it",
+                                             t, id, sc_lock_own[t]));
+                    sc_lock_own[t] = id;
+                    n_cas_lock_acq++;
+                end else begin
+                    if (sc_lock_own[t] != id)
+                        note_error($sformatf("lock %0d released by acc%0d, held by %0d",
+                                             t, id, sc_lock_own[t]));
+                    sc_lock_own[t] = -1;
+                    n_cas_lock_rel++;
+                end
+            end
+        end else if (s == SC_S_LOCK && w == t % `WORDS_PER_LINE && r.swp != 0) begin
+            n_cas_lock_busy++;
+        end
+    endtask
+
+    // DMA_REQ_TO_GET is where the core takes a fresh DMA request; the port has a
+    // skid buffer in front of it, so the port handshake is the wrong sample point.
+    logic [4:0] cas_pst;
+
+    always @(posedge clk) if (rst) begin
+        cas_pst <= u_llc.llc_core_u.process_request_u.state;
+        if (u_llc.llc_core_u.process_request_u.state == 5'b10001 && cas_pst != 5'b10001
+            && u_llc.llc_core_u.llc_dma_req_in.atomic) begin
+            cas_rec_t r;
+            r.addr = u_llc.llc_core_u.llc_dma_req_in.addr;
+            r.cmp  = u_llc.llc_core_u.llc_dma_req_in.line[`BITS_PER_WORD-1:0];
+            r.swp  = u_llc.llc_core_u.llc_dma_req_in.line[2*`BITS_PER_WORD-1 -: `BITS_PER_WORD];
+            r.woff = u_llc.llc_core_u.llc_dma_req_in.word_offset;
+            r.id   = u_llc.llc_core_u.llc_dma_req_in.req_id;
+            cas_q.push_back(r);
+        end
+        // A burst reaches the LLC as one NoC packet, so nothing may be decoded
+        // between its beats. If an atomic were, the decoder would resume the
+        // burst with it: the atomic would land at dma_addr as plain write data.
+        if (u_llc.llc_core_u.llc_dma_req_in.atomic
+            && (u_llc.llc_core_u.process_request_u.state == 5'b11000
+                || u_llc.llc_core_u.process_request_u.state == 5'b11010))
+            note_error($sformatf(
+                "atomic for 0x%07x was taken as the next beat of a pending DMA write burst",
+                u_llc.llc_core_u.llc_dma_req_in.addr));
+        // an atomic cannot be decoded while a recall is outstanding: it waits at
+        // the port instead, which is the only reachable form of A7
+        if (llc_dma_req_in_valid && llc_dma_req_in_data_atomic
+            && u_llc.llc_core_u.recall_pending)
+            n_cas_rp_wait++;
+        if (llc_dma_rsp_out_valid && llc_dma_rsp_out_ready && llc_dma_rsp_out_data_atomic)
+            cas_reply(llc_dma_rsp_out_data_addr, int'(llc_dma_rsp_out_data_req_id),
+                      llc_dma_rsp_out_data_line[`BITS_PER_WORD-1:0]);
+    end
+
+    // ------------------------------------------------------------------
     // FSM state coverage
     // ------------------------------------------------------------------
 
-    localparam int N_LLC_ST = 27;
+    localparam int N_LLC_ST = 31;
     localparam int N_L2_ST  = 28;
 
     string llc_st_name [N_LLC_ST] = '{
@@ -2077,7 +2788,8 @@ module esp_caches_tb;
         "REQ_GETM_S_FWD", "REQ_GETM_S_RSP", "REQ_PUTS", "REQ_PUTM",
         "DMA_REQ_TO_GET", "DMA_RECALL_EM", "DMA_RECALL_SSD", "DMA_EVICT",
         "DMA_READ_RESUME_MEM_REQ", "DMA_READ_RESUME_MEM_RSP", "DMA_READ_RESUME_DMA_RSP",
-        "DMA_WRITE_RESUME_MEM_REQ", "DMA_WRITE_RESUME_MEM_RSP", "DMA_WRITE_RESUME_WRITE"};
+        "DMA_WRITE_RESUME_MEM_REQ", "DMA_WRITE_RESUME_MEM_RSP", "DMA_WRITE_RESUME_WRITE",
+        "DMA_ATOMIC_MEM_REQ", "DMA_ATOMIC_MEM_RSP", "DMA_ATOMIC_REQ", "DMA_ATOMIC_RSP"};
 
     string l2_st_name [N_L2_ST] = '{
         "RESET", "DECODE", "RSP_LOOKUP", "RSP_E_DATA_ISD", "RSP_DATA_XMAD",
@@ -2174,18 +2886,50 @@ module esp_caches_tb;
     longint     l2_st_cnt  [N_L2_ST];
     logic [4:0] llc_st_prev;
     logic [4:0] l2_st_prev [N_CPU];
+    // set while one atomic owns the LLC, so the path it took can be attributed
+    // to it: the decoder admits nothing else between DMA_REQ_TO_GET and the reply
+    logic       cas_busy;
 
     always @(posedge clk) begin
         if (!rst) begin
             llc_st_prev <= 5'h1f;
+            cas_busy    <= 1'b0;
             for (int k = 0; k < N_LLC_ST; k++) llc_st_cnt[k] = 0;
             for (int k = 0; k < N_L2_ST;  k++) l2_st_cnt[k]  = 0;
             for (int i = 0; i < N_CPU; i++) l2_st_prev[i] <= 5'h1f;
         end else begin
+            if (u_llc.llc_core_u.process_request_u.state == 5'b10001
+                && u_llc.llc_core_u.llc_dma_req_in.atomic)
+                cas_busy <= 1'b1;
+            else if (u_llc.llc_core_u.process_request_u.state == 5'b11110)
+                cas_busy <= 1'b0;
             if (u_llc.llc_core_u.process_request_u.state !== llc_st_prev) begin
                 if (u_llc.llc_core_u.process_request_u.state < N_LLC_ST)
                     llc_st_cnt[u_llc.llc_core_u.process_request_u.state]++;
+                if (cas_busy) case (u_llc.llc_core_u.process_request_u.state)
+                    5'b10010 : n_cas_recall_em++;
+                    5'b10011 : n_cas_recall_ssd++;
+                    5'b10100 : n_cas_evict++;
+                    5'b11011 : n_cas_mem++;
+                    default  : ;
+                endcase
                 llc_st_prev <= u_llc.llc_core_u.process_request_u.state;
+            end
+            // the victim this atomic pushed out of its set
+            // the port has an output skid buffer, so this has to be the core's own
+            // handshake to line up with the state that issued it
+            if (cas_busy && u_llc.llc_core_u.process_request_u.state == 5'b10100
+                && u_llc.llc_core_u.llc_mem_req_valid_int
+                && u_llc.llc_core_u.llc_mem_req_ready_int
+                && u_llc.llc_core_u.llc_mem_req_o.hwrite == `LLC_WRITE) begin
+                int t, s;
+                n_cas_wb++;
+                if (!sc_fill_busy && sc_decode(u_llc.llc_core_u.llc_mem_req_o.addr, t, s)
+                    && u_llc.llc_core_u.llc_mem_req_o.line !== sc_gold[t][s])
+                    note_error($sformatf(
+                        "the victim an atomic evicted, 0x%07x (t %0d s %0d), went to memory with the wrong data\n               written back = %032x\n               expected     = %032x",
+                        u_llc.llc_core_u.llc_mem_req_o.addr, t, s,
+                        u_llc.llc_core_u.llc_mem_req_o.line, sc_gold[t][s]));
             end
             for (int i = 0; i < N_CPU; i++) begin
                 if (dbg_l2_fsm[i] !== l2_st_prev[i]) begin
@@ -2670,6 +3414,20 @@ module esp_caches_tb;
                 end
             end
         end
+        for (int t = 0; t < SC_TAGS; t++)
+            for (int s = 0; s < SC_SETS; s++) begin
+                line_addr_t la;
+                la = sc_line_addr(t, s);
+                if (mem.exists(la) || sc_gold[t][s] !== init_line(la)) begin
+                    if (mem_read(la) !== sc_gold[t][s]) begin
+                        if (bad < 30)
+                            note_error($sformatf(
+                                "memory after flush: scenario line 0x%07x (t %0d, s %0d)\n               in memory = %032x\n               golden    = %032x",
+                                la, t, s, mem_read(la), sc_gold[t][s]));
+                        bad++;
+                    end
+                end
+            end
         if (bad == 0) $display("  final memory image matches golden");
         else          $display("  final memory image: %0d lines wrong", bad);
     endtask
@@ -2714,6 +3472,35 @@ module esp_caches_tb;
         $display("  deepest stale read observed   %0d of %0d tracked images",
                  max_stale, LH_DEPTH);
         $display("  dma writes into CPU-read lines %0d", n_dma_shared);
+        $display("  atomics                        %0d (%0d swapped, %0d left alone)",
+                 n_dma_cas_hit + n_dma_cas_miss, n_dma_cas_hit, n_dma_cas_miss);
+        $display("  cas paths      evict %0d  recall EM %0d  recall SSD %0d  memory fetch %0d",
+                 n_cas_evict, n_cas_recall_em, n_cas_recall_ssd, n_cas_mem);
+        $display("  cas victim write-backs %0d  (full-set scenarios that evicted %0d of %0d)",
+                 n_cas_wb, n_cas_scen0_evict, n_cas_scen[0]);
+        $display("  cas waiting on a pending recall (cycles) %0d", n_cas_rp_wait);
+        $display("  cas locks      acquired %0d  released %0d  found held %0d",
+                 n_cas_lock_acq, n_cas_lock_rel, n_cas_lock_busy);
+        begin
+            string s;
+            s = "";
+            for (int w = 0; w < `WORDS_PER_LINE; w++)
+                s = {s, $sformatf(" w%0d=%0d", w, n_cas_woff[w])};
+            $display("  cas word offsets              %s", s);
+            s = "";
+            for (int k = 0; k < 13; k++)
+                if (n_cas_scen[k] != 0) s = {s, $sformatf(" s%0d=%0d", k, n_cas_scen[k])};
+            $display("  directed cas scenarios        %s", (s == "") ? " none" : s);
+        end
+        if (n_cas_lock_acq != n_cas_lock_rel)
+            note_error($sformatf("%0d lock acquisitions but %0d releases",
+                                 n_cas_lock_acq, n_cas_lock_rel));
+        for (int t = 0; t < N_LOCK; t++)
+            if (sc_lock_own[t] >= 0)
+                note_error($sformatf("lock %0d still held by acc%0d at the end of the run",
+                                     t, sc_lock_own[t]));
+        if (cas_q.size() != 0)
+            note_error($sformatf("%0d atomic requests never got a reply", cas_q.size()));
         $display("  dma reads of CPU-written lines %0d", n_dma_inbuf);
         $display("");
         begin
@@ -2736,6 +3523,19 @@ module esp_caches_tb;
             if (cfg_pct_atomic > 0 && n_cpu_lr == 0) gaps = {gaps, " ATOMIC(requested)"};
             if (N_ACC > 0 && n_dma_rd + n_dma_wr < 20) gaps = {gaps, " DMA(too few)"};
             if (cfg_llc_flush > 0 && n_llc_flush == 0) gaps = {gaps, " LLC_FLUSH"};
+            if (N_ACC > 0 && cfg_pct_cas_dir > 0) begin
+                if (n_cas_evict      == 0) gaps = {gaps, " CAS_EVICT"};
+                if (n_cas_wb         == 0) gaps = {gaps, " CAS_EVICT_WB"};
+                if (n_cas_scen[0] > 0 && n_cas_scen0_evict == 0)
+                    gaps = {gaps, " CAS_FULL_SET_EVICT"};
+                if (n_cas_recall_em  == 0) gaps = {gaps, " CAS_RECALL_EM"};
+                if (n_cas_mem        == 0) gaps = {gaps, " CAS_MEM"};
+                if (N_CPU > 1 && n_cas_recall_ssd == 0) gaps = {gaps, " CAS_RECALL_SSD"};
+                for (int w = 0; w < `WORDS_PER_LINE; w++)
+                    if (n_cas_woff[w] == 0) gaps = {gaps, $sformatf(" CAS_WORD%0d", w)};
+            end
+            if (N_ACC > 0 && cfg_pct_cas_lock > 0 && n_cas_lock_acq == 0)
+                gaps = {gaps, " CAS_LOCK"};
             if (cfg_pct_instr  > 0 && n_instr  == 0) gaps = {gaps, " INSTR(requested)"};
             if (cfg_pct_write  > 0 && n_cpu_wr == 0) gaps = {gaps, " WRITE(requested)"};
             if (cfg_pct_flush  > 0 && n_flush  == 0) gaps = {gaps, " L2_FLUSH(requested)"};
@@ -2773,6 +3573,11 @@ module esp_caches_tb;
         void'($value$plusargs("pct_hot=%d",    cfg_pct_hot));
         void'($value$plusargs("hot_lines=%d",  cfg_hot_lines));
         void'($value$plusargs("pct_dma_wr=%d", cfg_pct_dma_wr));
+        void'($value$plusargs("pct_dma_cas=%d", cfg_pct_dma_cas));
+        void'($value$plusargs("pct_cas_lock=%d", cfg_pct_cas_lock));
+        void'($value$plusargs("pct_cas_dir=%d", cfg_pct_cas_dir));
+        void'($value$plusargs("cas_scen=%d", cfg_cas_scen));
+        void'($value$plusargs("cas_burst=%d", cfg_cas_burst));
         void'($value$plusargs("stall_pct=%d",  cfg_stall_pct));
         void'($value$plusargs("mem_stall=%d",  cfg_mem_stall));
         void'($value$plusargs("mem_stall_len=%d", cfg_mem_stall_len));
@@ -2825,6 +3630,15 @@ module esp_caches_tb;
         end
         for (int didx = 0; didx < DMA_LINES; didx++)
             dma_gold[didx] = init_line(dma_line_addr(didx));
+        for (int t = 0; t < SC_TAGS; t++)
+            for (int s = 0; s < SC_SETS; s++) sc_gold[t][s] = init_line(sc_line_addr(t, s));
+        // a lock word has to start free, in memory as well as in the model
+        for (int t = 0; t < N_LOCK; t++) begin
+            sc_lock_own[t] = -1;
+            sc_gold[t][SC_S_LOCK][`BITS_PER_WORD * (t % `WORDS_PER_LINE) +: `BITS_PER_WORD] = '0;
+            mem[sc_line_addr(t, SC_S_LOCK)] = sc_gold[t][SC_S_LOCK];
+        end
+        for (int c = 0; c < N_CPU; c++) sc_cmd[c] = 0;
 
         repeat (4) @(negedge clk);
         rst = 1'b1;

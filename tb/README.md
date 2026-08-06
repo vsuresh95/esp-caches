@@ -76,6 +76,28 @@ backpressure, standing in for the L1.
 each other at transfer granularity by a semaphore — which is exactly what the
 NoC does in a real SoC.
 
+An accelerator also issues **compare-and-swap** requests, which is what an
+accelerator's AMU uses as a queue try-lock. A CAS is one `REQ_DMA_WRITE_BURST`
+flit with `atomic` set, the compare word at `line[BITS_PER_WORD-1:0]`, the swap
+word above it, and `word_offset` naming the 64-bit word of the line; the reply is
+one word, the value as found. Unlike a burst, a CAS takes only the request-port
+semaphore, so several accelerators really do have atomics in flight at once.
+
+**Scenario engine** — accelerator 0 also runs directed CAS scenarios
+(`+pct_cas_dir`), which drive the LLC's `DMA_ATOMIC_*` states down paths random
+traffic reaches only by luck: an atomic into a full LLC set, into a line an L2
+holds `MODIFIED` and dirty, `EXCLUSIVE`, `SHARED` or `SD`, into an L2 that is
+sitting on its own reservation or pushing the line out, behind a pending recall,
+inside and around DMA bursts on the same lines and sets, at every 64-bit word
+offset, back to back, and through an LLC flush walk. `+cas_scen=12` is the only
+route this testbench has into the L2's `FWD_STALL`: a recall that lands while
+that L2 has its own `GETS` outstanding on the line. A reservation does *not* do
+it — `l2_reqs.sv`, `L2_REQS_PEEK_FWD`, clears the stall for `XMW` with `amo == 0`
+on purpose, which is the `lr_to_xmw` behaviour described below. The race is not
+deterministic; expect a hit every twenty or so invocations. They need an L2 in a chosen
+state, so the engine hands the CPU agents one command at a time through a
+mailbox; a CPU agent will not retire while a scenario is live.
+
 **Interconnect** — `tb_link`s with randomized in-order latency, then round-robin
 merges into shared input ports. There is **one link per source/destination pair**,
 not one per source: a NoC preserves order per pair but not across destinations,
@@ -214,6 +236,11 @@ Run-time, via plusargs (no rebuild):
 | `+pct_hot` | 50 | chance of picking a line from the contended band |
 | `+hot_lines` | 24 | number of tags in the contended band |
 | `+pct_dma_wr` | 50 | share of DMA transfers that are writes |
+| `+pct_dma_cas` | 15 | share of DMA transfers that are a compare-and-swap |
+| `+pct_cas_lock` | 20 | share that take a lock line every accelerator contends for |
+| `+pct_cas_dir` | 20 | share of accelerator-0 transfers that run a directed CAS scenario |
+| `+cas_scen` | -1 | -1 cycles through the scenarios, 0..11 forces one (see `run_cas_scenario`) |
+| `+cas_burst` | 6 | atomics per back-to-back / through-a-flush burst |
 | `+dma_words` | 256 | maximum burst length in 32-bit words |
 | `+stall_pct` | 15 | receiver backpressure |
 | `+mem_stall` | 15 | chance per cycle of starting a `llc_mem_req` stall burst |
@@ -305,13 +332,40 @@ What the testbench still assumes, and would not catch:
   toward the other L2s, so LLC-bound and peer-bound responses can reorder. Two
   peer-bound responses from the same L2 to *different* L2s are still ordered,
   which the real NoC does not require.
-* **Two accelerators never touch the same line**, so DMA-versus-DMA line
-  contention is not covered. The LLC serializes DMA transactions anyway, so this
-  reduces to sequential access.
+* **Two accelerators never touch the same line with a burst**, so burst-versus-
+  burst line contention is not covered. The LLC serializes DMA transactions
+  anyway, so this reduces to sequential access. Atomics *are* contended: the lock
+  lines are CASed by every accelerator at once.
+* **A burst is never interleaved with anything.** `llc_input_decoder.sv` takes any
+  DMA request arriving while `dma_write_pending` is set as the burst's next beat,
+  at `dma_addr` rather than at its own address — so a CAS that slipped between two
+  beats would be written into the burst's line as plain data. That cannot happen:
+  `llc_wrapper.vhd` receives a whole burst as one NoC packet and leaves
+  `rcv_data_dma` only on the tail flit, and wormhole routing does not interleave
+  packets. The testbench holds the same invariant with its request-port semaphore
+  and asserts it at the LLC: an atomic that reached `DMA_WRITE_RESUME_*` is an
+  error. So A6-style interleaving is covered at transaction granularity (a CAS
+  between a write burst and a read burst over the same lines, and one
+  accelerator's multi-line burst across the LLC set the others are locking) and is
+  unreachable *within* a burst by construction.
 * `l2_cpu_req` has no link — the core and its L2 are in the same tile, so that is
   not an assumption but a fact of the topology.
 
 ## Findings
+
+### Fixed: the atomic reply zeroed its valid-word field with the wrong constant
+
+`llc_process_request.sv`, `DMA_ATOMIC_RSP`, cleared
+`llc_dma_rsp_out_o.invack_cnt[`WORD_BITS:1]`. Every other DMA reply path uses
+`` `DMA_WORD_BITS `` for that field (`dma_info[`DMA_WORD_BITS:1]` in
+`DMA_READ_RESUME_DMA_RSP`), and on this SoC `` `WORD_BITS `` is 1 while
+`` `DMA_WORD_BITS `` is 2, so bit 2 was left out of the explicit clear and was 0
+only because of the blanket `invack_cnt = 0` default at the top of the block.
+That field is the valid-word count `llc_wrapper.vhd` uses to place the reply's
+tail flit (`last_lv = woffset + invack_cnt(DMA_WORD_OFFSET_BITS downto 1)`), so a
+stale bit there would desynchronise the accelerator's reply parsing. Harmless as
+written, wrong as a constant; the testbench now requires the whole field to be
+zero on an atomic reply.
 
 ### Fixed: `l2_lookup` could hand out a way an outstanding request owns
 

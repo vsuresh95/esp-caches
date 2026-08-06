@@ -21,6 +21,7 @@ module llc_rtl_top(
         input word_offset_t llc_req_in_data_valid_words,
         input logic llc_req_in_valid,
         input mix_msg_t llc_dma_req_in_data_coh_msg,
+        input logic llc_dma_req_in_data_atomic,
         input logic[1:0] llc_dma_req_in_data_hprot,
         input line_addr_t llc_dma_req_in_data_addr,
         input line_t llc_dma_req_in_data_line,
@@ -58,6 +59,7 @@ module llc_rtl_top(
         output word_offset_t llc_rsp_out_data_word_offset,
         output logic llc_dma_rsp_out_valid,
         output coh_msg_t llc_dma_rsp_out_data_coh_msg,
+        output logic llc_dma_rsp_out_data_atomic,
         output line_addr_t  llc_dma_rsp_out_data_addr,
         output line_t llc_dma_rsp_out_data_line,
         output invack_cnt_t llc_dma_rsp_out_data_invack_cnt,
@@ -97,6 +99,7 @@ module llc_rtl_top(
       //llc dma req in 
       llc_dma_req_in_t llc_dma_req_in_i();
       assign llc_dma_req_in_i.coh_msg     = llc_dma_req_in_data_coh_msg;
+      assign llc_dma_req_in_i.atomic      = llc_dma_req_in_data_atomic;
       assign llc_dma_req_in_i.hprot       = llc_dma_req_in_data_hprot[0];
       assign llc_dma_req_in_i.addr        = llc_dma_req_in_data_addr;
       assign llc_dma_req_in_i.line        = llc_dma_req_in_data_line;
@@ -132,6 +135,7 @@ module llc_rtl_top(
       //llc dma rsp out
       llc_dma_rsp_out_t llc_dma_rsp_out();
       assign llc_dma_rsp_out_data_coh_msg = llc_dma_rsp_out.coh_msg;
+      assign llc_dma_rsp_out_data_atomic  = llc_dma_rsp_out.atomic;
       assign llc_dma_rsp_out_data_addr = llc_dma_rsp_out.addr;
       assign llc_dma_rsp_out_data_line = llc_dma_rsp_out.line;
       assign llc_dma_rsp_out_data_invack_cnt = llc_dma_rsp_out.invack_cnt;

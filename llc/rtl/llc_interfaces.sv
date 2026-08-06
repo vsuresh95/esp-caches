@@ -157,6 +157,7 @@ module llc_interfaces(
     always_ff @(posedge clk or negedge rst) begin 
         if(!rst) begin 
             llc_dma_req_in_tmp.coh_msg <= 0; 
+            llc_dma_req_in_tmp.atomic <= 0; 
             llc_dma_req_in_tmp.hprot <= 0; 
             llc_dma_req_in_tmp.addr <= 0; 
             llc_dma_req_in_tmp.line <= 0; 
@@ -165,6 +166,7 @@ module llc_interfaces(
             llc_dma_req_in_tmp.valid_words <= 0; 
         end else if (llc_dma_req_in_valid && llc_dma_req_in_ready && !llc_dma_req_in_ready_int) begin
             llc_dma_req_in_tmp.coh_msg <= llc_dma_req_in_i.coh_msg; 
+            llc_dma_req_in_tmp.atomic <= llc_dma_req_in_i.atomic; 
             llc_dma_req_in_tmp.hprot <= llc_dma_req_in_i.hprot; 
             llc_dma_req_in_tmp.addr <= llc_dma_req_in_i.addr; 
             llc_dma_req_in_tmp.line <= llc_dma_req_in_i.line; 
@@ -175,6 +177,7 @@ module llc_interfaces(
     end
 
     assign llc_dma_req_in_next.coh_msg = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.coh_msg : llc_dma_req_in_tmp.coh_msg; 
+    assign llc_dma_req_in_next.atomic = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.atomic : llc_dma_req_in_tmp.atomic; 
     assign llc_dma_req_in_next.hprot = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.hprot : llc_dma_req_in_tmp.hprot; 
     assign llc_dma_req_in_next.addr = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.addr : llc_dma_req_in_tmp.addr; 
     assign llc_dma_req_in_next.line = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.line : llc_dma_req_in_tmp.line; 
@@ -322,6 +325,7 @@ module llc_interfaces(
     always_ff @(posedge clk or negedge rst) begin 
         if (!rst) begin 
             llc_dma_rsp_out_tmp.coh_msg <= 0; 
+            llc_dma_rsp_out_tmp.atomic <= 0; 
             llc_dma_rsp_out_tmp.addr <= 0; 
             llc_dma_rsp_out_tmp.line <= 0; 
             llc_dma_rsp_out_tmp.invack_cnt <= 0; 
@@ -330,6 +334,7 @@ module llc_interfaces(
             llc_dma_rsp_out_tmp.word_offset <= 0; 
         end else if (llc_dma_rsp_out_valid_int && llc_dma_rsp_out_ready_int && !llc_dma_rsp_out_ready) begin 
             llc_dma_rsp_out_tmp.coh_msg <= llc_dma_rsp_out_o.coh_msg; 
+            llc_dma_rsp_out_tmp.atomic <= llc_dma_rsp_out_o.atomic; 
             llc_dma_rsp_out_tmp.addr <= llc_dma_rsp_out_o.addr; 
             llc_dma_rsp_out_tmp.line <= llc_dma_rsp_out_o.line; 
             llc_dma_rsp_out_tmp.invack_cnt <= llc_dma_rsp_out_o.invack_cnt; 
@@ -340,6 +345,7 @@ module llc_interfaces(
     end
 
     assign llc_dma_rsp_out.coh_msg = (!llc_dma_rsp_out_valid_tmp) ? llc_dma_rsp_out_o.coh_msg : llc_dma_rsp_out_tmp.coh_msg; 
+    assign llc_dma_rsp_out.atomic = (!llc_dma_rsp_out_valid_tmp) ? llc_dma_rsp_out_o.atomic : llc_dma_rsp_out_tmp.atomic; 
     assign llc_dma_rsp_out.addr = (!llc_dma_rsp_out_valid_tmp) ? llc_dma_rsp_out_o.addr : llc_dma_rsp_out_tmp.addr; 
     assign llc_dma_rsp_out.line = (!llc_dma_rsp_out_valid_tmp) ? llc_dma_rsp_out_o.line : llc_dma_rsp_out_tmp.line; 
     assign llc_dma_rsp_out.invack_cnt = (!llc_dma_rsp_out_valid_tmp) ? llc_dma_rsp_out_o.invack_cnt : llc_dma_rsp_out_tmp.invack_cnt; 
@@ -519,6 +525,7 @@ module llc_interfaces(
     always_ff @(posedge clk or negedge rst) begin 
         if(!rst) begin 
             llc_dma_req_in.coh_msg <= 0; 
+            llc_dma_req_in.atomic <= 0; 
             llc_dma_req_in.hprot <= 0; 
             llc_dma_req_in.addr <= 0; 
             llc_dma_req_in.line <= 0; 
@@ -527,6 +534,7 @@ module llc_interfaces(
             llc_dma_req_in.valid_words <= 0; 
         end else if (llc_dma_req_in_valid_int && llc_dma_req_in_ready_int) begin
             llc_dma_req_in.coh_msg <= llc_dma_req_in_next.coh_msg; 
+            llc_dma_req_in.atomic <= llc_dma_req_in_next.atomic; 
             llc_dma_req_in.hprot <= llc_dma_req_in_next.hprot; 
             llc_dma_req_in.addr <= llc_dma_req_in_next.addr; 
             llc_dma_req_in.line <= llc_dma_req_in_next.line; 

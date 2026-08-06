@@ -141,6 +141,10 @@ module llc_process_request(
     localparam DMA_WRITE_RESUME_MEM_REQ = 5'b11000;
     localparam DMA_WRITE_RESUME_MEM_RSP = 5'b11001; 
     localparam DMA_WRITE_RESUME_WRITE = 5'b11010;
+    localparam DMA_ATOMIC_MEM_REQ = 5'b11011;
+    localparam DMA_ATOMIC_MEM_RSP = 5'b11100;
+    localparam DMA_ATOMIC_REQ = 5'b11101;
+    localparam DMA_ATOMIC_RSP = 5'b11110;
     
     logic [4:0] state, next_state; 
     always_ff @(posedge clk or negedge rst) begin 
@@ -200,6 +204,11 @@ module llc_process_request(
     invack_cnt_t dma_info; 
     llc_way_t cur_way;
     logic misaligned_next, misaligned; 
+    word_t dma_atomic_old_word;
+    word_t dma_atomic_compare_word;
+    word_t dma_atomic_swap_word;
+    logic  dma_atomic_match;
+    word_t dma_atomic_old_word_r;
     
     always_comb begin 
         next_state = state;
@@ -277,7 +286,13 @@ module llc_process_request(
                                     next_state = DMA_READ_RESUME_DMA_RSP;
                                 end
                             end else begin 
-                                if (states_buf[way_next] == `INVALID && misaligned_next) begin 
+                                if (llc_dma_req_in.atomic) begin
+                                    if (states_buf[way_next] == `INVALID) begin
+                                        next_state = DMA_ATOMIC_MEM_REQ;
+                                    end else begin
+                                        next_state = DMA_ATOMIC_REQ;
+                                    end
+                                end else if (states_buf[way_next] == `INVALID && misaligned_next) begin 
                                     next_state = DMA_WRITE_RESUME_MEM_REQ;
                                 end else begin 
                                     next_state = DMA_WRITE_RESUME_WRITE;
@@ -488,7 +503,13 @@ module llc_process_request(
                                 next_state = DMA_READ_RESUME_DMA_RSP;
                             end
                         end else begin 
-                            if (states_buf[way] == `INVALID && misaligned_next) begin 
+                            if (llc_dma_req_in.atomic) begin
+                                if (states_buf[way] == `INVALID) begin
+                                    next_state = DMA_ATOMIC_MEM_REQ;
+                                end else begin
+                                    next_state = DMA_ATOMIC_REQ;
+                                end
+                            end else if (states_buf[way] == `INVALID && misaligned_next) begin 
                                 next_state = DMA_WRITE_RESUME_MEM_REQ;
                             end else begin 
                                 next_state = DMA_WRITE_RESUME_WRITE;
@@ -511,7 +532,13 @@ module llc_process_request(
                                     next_state = DMA_READ_RESUME_DMA_RSP;
                                 end
                             end else begin 
-                                if (states_buf[way] == `INVALID && misaligned_next) begin 
+                                if (llc_dma_req_in.atomic) begin
+                                    if (states_buf[way] == `INVALID) begin
+                                        next_state = DMA_ATOMIC_MEM_REQ;
+                                    end else begin
+                                        next_state = DMA_ATOMIC_REQ;
+                                    end
+                                end else if (states_buf[way] == `INVALID && misaligned_next) begin 
                                     next_state = DMA_WRITE_RESUME_MEM_REQ;
                                 end else begin 
                                     next_state = DMA_WRITE_RESUME_WRITE;
@@ -537,7 +564,13 @@ module llc_process_request(
                                     next_state = DMA_READ_RESUME_DMA_RSP;
                                 end
                             end else begin 
-                                if (states_buf[way] == `INVALID && misaligned_next) begin 
+                                if (llc_dma_req_in.atomic) begin
+                                    if (states_buf[way] == `INVALID) begin
+                                        next_state = DMA_ATOMIC_MEM_REQ;
+                                    end else begin
+                                        next_state = DMA_ATOMIC_REQ;
+                                    end
+                                end else if (states_buf[way] == `INVALID && misaligned_next) begin 
                                     next_state = DMA_WRITE_RESUME_MEM_REQ;
                                 end else begin 
                                     next_state = DMA_WRITE_RESUME_WRITE;
@@ -558,7 +591,13 @@ module llc_process_request(
                                 next_state = DMA_READ_RESUME_DMA_RSP;
                             end
                         end else begin 
-                            if (states_buf_wr_data == `INVALID && misaligned_next) begin 
+                            if (llc_dma_req_in.atomic) begin
+                                if (states_buf_wr_data == `INVALID) begin
+                                    next_state = DMA_ATOMIC_MEM_REQ;
+                                end else begin
+                                    next_state = DMA_ATOMIC_REQ;
+                                end
+                            end else if (states_buf_wr_data == `INVALID && misaligned_next) begin 
                                 next_state = DMA_WRITE_RESUME_MEM_REQ;
                             end else begin 
                                 next_state = DMA_WRITE_RESUME_WRITE;
@@ -595,6 +634,25 @@ module llc_process_request(
                 DMA_WRITE_RESUME_WRITE : begin 
                     next_state = IDLE;
                     process_done = 1'b1;
+                end
+                DMA_ATOMIC_MEM_REQ : begin
+                    if (llc_mem_req_ready_int) begin
+                        next_state = DMA_ATOMIC_MEM_RSP;
+                    end
+                end
+                DMA_ATOMIC_MEM_RSP : begin
+                    if (llc_mem_rsp_valid_int) begin
+                        next_state = DMA_ATOMIC_REQ;
+                    end
+                end
+                DMA_ATOMIC_REQ : begin
+                    next_state = DMA_ATOMIC_RSP;
+                end
+                DMA_ATOMIC_RSP : begin
+                    if (llc_dma_rsp_out_ready_int) begin
+                        next_state = IDLE;
+                        process_done = 1'b1;
+                    end
                 end
                 default : next_state = IDLE; 
             endcase
@@ -633,6 +691,14 @@ module llc_process_request(
         end 
     end
  
+    always_ff @(posedge clk or negedge rst) begin
+        if (!rst) begin
+            dma_atomic_old_word_r <= 0;
+        end else if (state == DMA_ATOMIC_REQ) begin
+            dma_atomic_old_word_r <= dma_atomic_old_word;
+        end
+    end
+
     always_ff @(posedge clk or negedge rst) begin 
         if (!rst) begin 
             misaligned <= 1'b0; 
@@ -668,6 +734,7 @@ module llc_process_request(
         llc_fwd_out_valid_int = 1'b0;
         
         llc_dma_rsp_out_o.coh_msg = 0;
+        llc_dma_rsp_out_o.atomic = 1'b0;
         llc_dma_rsp_out_o.addr = 0; 
         llc_dma_rsp_out_o.line = 0; 
         llc_dma_rsp_out_o.req_id = 0;
@@ -720,6 +787,10 @@ module llc_process_request(
         valid_words = `DMA_WORDS_PER_LINE;
         dma_read_woffset = 0;
         dma_write_woffset = 0; 
+        dma_atomic_old_word = 0;
+        dma_atomic_compare_word = 0;
+        dma_atomic_swap_word = 0;
+        dma_atomic_match = 1'b0;
         dma_info = 0; 
         dma_done = 1'b0;
         dma_length_next = 0; 
@@ -1332,6 +1403,68 @@ module llc_process_request(
                 end
 `endif
             end 
+            DMA_ATOMIC_MEM_REQ : begin
+                // Not resident: fetch it before touching the word
+                llc_mem_req_o.hwrite = `READ;
+                llc_mem_req_o.addr = dma_addr;
+                llc_mem_req_o.hsize = `WORD;
+                llc_mem_req_o.hprot = llc_dma_req_in.hprot;
+                llc_mem_req_o.line = 0;
+                llc_mem_req_valid_int = 1'b1;
+            end
+            DMA_ATOMIC_MEM_RSP : begin
+                llc_mem_rsp_ready_int = 1'b1;
+            end
+            DMA_ATOMIC_REQ : begin
+                // One state, so nothing else can reach the line in between
+                // word_offset counts 32-bit DMA words; a CAS word is BITS_PER_WORD
+                dma_write_woffset = llc_dma_req_in.word_offset;
+                dma_atomic_old_word = lines_buf[way][(`DMA_BITS_PER_WORD * dma_write_woffset) +: `BITS_PER_WORD];
+                dma_atomic_compare_word = llc_dma_req_in.line[`BITS_PER_WORD - 1:0];
+                dma_atomic_swap_word = llc_dma_req_in.line[(2 * `BITS_PER_WORD) - 1 -: `BITS_PER_WORD];
+                dma_atomic_match = (dma_atomic_old_word == dma_atomic_compare_word);
+
+                if (dma_atomic_match) begin
+                    lines_buf_wr_data = lines_buf[way];
+                    lines_buf_wr_data[(`DMA_BITS_PER_WORD * dma_write_woffset) +: `BITS_PER_WORD] = dma_atomic_swap_word;
+                    wr_en_lines_buf = 1'b1;
+                    wr_en_dirty_bits_buf = 1'b1;
+                    dirty_bits_buf_wr_data = 1'b1;
+                end
+
+                if (states_buf[way] == `INVALID) begin
+                    wr_en_states_buf = 1'b1;
+                    states_buf_wr_data = `VALID;
+                    wr_en_hprots_buf = 1'b1;
+                    hprots_buf_wr_data = `DATA;
+                    wr_en_tags_buf = 1'b1;
+                    tags_buf_wr_data = line_br.tag;
+                    // Fetched and not modified: leave it clean
+                    if (!dma_atomic_match) begin
+                        wr_en_dirty_bits_buf = 1'b1;
+                        dirty_bits_buf_wr_data = 1'b0;
+                    end
+                end
+            end
+            DMA_ATOMIC_RSP : begin
+                // One word back: the value as it was found
+                llc_dma_rsp_out_o.coh_msg = `RSP_DATA_DMA;
+                llc_dma_rsp_out_o.atomic = 1'b1;
+                llc_dma_rsp_out_o.addr = llc_dma_req_in.addr;
+                llc_dma_rsp_out_o.line = 0;
+                llc_dma_rsp_out_o.line[`BITS_PER_WORD - 1:0] = dma_atomic_old_word_r;
+                llc_dma_rsp_out_o.req_id = llc_dma_req_in.req_id;
+                llc_dma_rsp_out_o.dest_id = 0;
+                llc_dma_rsp_out_o.invack_cnt[0] = 1'b1;
+                llc_dma_rsp_out_o.invack_cnt[`DMA_WORD_BITS:1] = 0;
+                llc_dma_rsp_out_o.word_offset = 0;
+                llc_dma_rsp_out_valid_int = 1'b1;
+
+                if (llc_dma_rsp_out_ready_int) begin
+                    clr_dma_read_pending = 1'b1;
+                    clr_dma_write_pending = 1'b1;
+                end
+            end
             default : skip = 1'b0;  
         endcase
     end

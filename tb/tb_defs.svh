@@ -24,6 +24,7 @@ typedef struct packed {
 // ACC -> LLC DMA request
 typedef struct packed {
     mix_msg_t         coh_msg;
+    logic             atomic;
     hprot_t           hprot;
     line_addr_t       addr;
     line_t            line;
@@ -60,6 +61,7 @@ typedef struct packed {
 // LLC -> ACC DMA response, routed by req_id
 typedef struct packed {
     coh_msg_t         coh_msg;
+    logic             atomic;
     line_addr_t       addr;
     line_t            line;
     invack_cnt_t      invack_cnt;
