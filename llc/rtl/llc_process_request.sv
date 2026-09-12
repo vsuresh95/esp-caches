@@ -207,6 +207,7 @@ module llc_process_request(
     word_t dma_atomic_old_word;
     word_t dma_atomic_compare_word;
     word_t dma_atomic_swap_word;
+    word_t dma_atomic_new_word;
     logic  dma_atomic_match;
     word_t dma_atomic_old_word_r;
     
@@ -790,6 +791,7 @@ module llc_process_request(
         dma_atomic_old_word = 0;
         dma_atomic_compare_word = 0;
         dma_atomic_swap_word = 0;
+        dma_atomic_new_word = 0;
         dma_atomic_match = 1'b0;
         dma_info = 0; 
         dma_done = 1'b0;
@@ -1422,11 +1424,21 @@ module llc_process_request(
                 dma_atomic_old_word = lines_buf[way][(`DMA_BITS_PER_WORD * dma_write_woffset) +: `BITS_PER_WORD];
                 dma_atomic_compare_word = llc_dma_req_in.line[`BITS_PER_WORD - 1:0];
                 dma_atomic_swap_word = llc_dma_req_in.line[(2 * `BITS_PER_WORD) - 1 -: `BITS_PER_WORD];
-                dma_atomic_match = (dma_atomic_old_word == dma_atomic_compare_word);
+                dma_atomic_match = (llc_dma_req_in.cmd != 3'd0) || (dma_atomic_old_word == dma_atomic_compare_word);
+
+                // The kind rides in the request header's reserved field; 0 is compare-and-swap
+                case (llc_dma_req_in.cmd)
+                    3'd1    : dma_atomic_new_word = dma_atomic_compare_word;
+                    3'd2    : dma_atomic_new_word = dma_atomic_old_word + dma_atomic_compare_word;
+                    3'd3    : dma_atomic_new_word = dma_atomic_old_word & dma_atomic_compare_word;
+                    3'd4    : dma_atomic_new_word = dma_atomic_old_word | dma_atomic_compare_word;
+                    3'd5    : dma_atomic_new_word = dma_atomic_old_word ^ dma_atomic_compare_word;
+                    default : dma_atomic_new_word = dma_atomic_swap_word;
+                endcase
 
                 if (dma_atomic_match) begin
                     lines_buf_wr_data = lines_buf[way];
-                    lines_buf_wr_data[(`DMA_BITS_PER_WORD * dma_write_woffset) +: `BITS_PER_WORD] = dma_atomic_swap_word;
+                    lines_buf_wr_data[(`DMA_BITS_PER_WORD * dma_write_woffset) +: `BITS_PER_WORD] = dma_atomic_new_word;
                     wr_en_lines_buf = 1'b1;
                     wr_en_dirty_bits_buf = 1'b1;
                     dirty_bits_buf_wr_data = 1'b1;

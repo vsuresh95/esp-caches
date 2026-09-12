@@ -130,6 +130,7 @@ module esp_caches_tb;
     int          cfg_hot_lines   = 24;
     int          cfg_pct_dma_wr  = 50;
     int          cfg_pct_dma_cas = 15;   // share of accelerator ops that are a CAS
+    int          cfg_atomic_kinds = 6;   // atomic commands in play; 1 is compare-and-swap only
     int          cfg_pct_cas_lock = 20;  // share that take the contended lock lines
     int          cfg_pct_cas_dir  = 20;  // share of acc0 ops that run a directed scenario
     int          cfg_cas_scen     = -1;  // -1 = cycle through them, else force one
@@ -450,6 +451,7 @@ module esp_caches_tb;
     logic             llc_req_in_valid;
     mix_msg_t         llc_dma_req_in_data_coh_msg;
     logic             llc_dma_req_in_data_atomic;
+    logic [2:0]       llc_dma_req_in_data_cmd;
     logic [1:0]       llc_dma_req_in_data_hprot;
     line_addr_t       llc_dma_req_in_data_addr;
     line_t            llc_dma_req_in_data_line;
@@ -634,6 +636,7 @@ module esp_caches_tb;
         .llc_req_in_valid                 (llc_req_in_valid),
         .llc_dma_req_in_data_coh_msg      (llc_dma_req_in_data_coh_msg),
         .llc_dma_req_in_data_atomic       (llc_dma_req_in_data_atomic),
+        .llc_dma_req_in_data_cmd          (llc_dma_req_in_data_cmd),
         .llc_dma_req_in_data_hprot        (llc_dma_req_in_data_hprot),
         .llc_dma_req_in_data_addr         (llc_dma_req_in_data_addr),
         .llc_dma_req_in_data_line         (llc_dma_req_in_data_line),
@@ -998,6 +1001,7 @@ module esp_caches_tb;
         p = tb_dma_req_t'(dreq_l_out);
         llc_dma_req_in_data_coh_msg     = p.coh_msg;
         llc_dma_req_in_data_atomic      = p.atomic;
+        llc_dma_req_in_data_cmd         = p.cmd;
         llc_dma_req_in_data_hprot       = {1'b0, p.hprot};
         llc_dma_req_in_data_addr        = p.addr;
         llc_dma_req_in_data_line        = p.line;
@@ -1752,10 +1756,11 @@ module esp_caches_tb;
             endfunction
 
             task automatic put_dma_req(mix_msg_t msg, logic hp, line_addr_t a, line_t ln,
-                                       int woff, int vwords, logic atomic = 1'b0);
+                                       int woff, int vwords, logic atomic = 1'b0, logic [2:0] cmd = 3'd0);
                 tb_dma_req_t p;
                 p.coh_msg     = msg;
                 p.atomic      = atomic;
+                p.cmd         = cmd;
                 p.hprot       = hp;
                 p.addr        = a;
                 p.line        = ln;
@@ -2001,11 +2006,11 @@ module esp_caches_tb;
             // because the CPUs read it and so the atomic has to fight its way
             // through recalls and evictions like any other request.
             task automatic do_dma_atomic();
-                int          base_k, woff64, woff, idx;
+                int          base_k, woff64, woff, idx, kind;
                 bit          shared, want_match;
                 line_addr_t  la;
                 line_t       req_line, img;
-                logic [63:0] cur, cmp, swp, got;
+                logic [63:0] cur, cmp, swp, got, nxt;
                 tb_dma_rsp_t d;
 
                 shared = (SH_LINES > 0) && (rrange(100) < cfg_pct_shared);
@@ -2026,9 +2031,19 @@ module esp_caches_tb;
 
                 // Half of them compare against what is really there, so the
                 // swap has to happen; the rest must leave the word alone
-                want_match = (rrange(2) == 0);
-                cmp = want_match ? cur : (cur ^ 64'd1);
+                // A fetch-and-op carries its operand where a CAS puts the compare word, and always writes
+                kind       = rrange(cfg_atomic_kinds);
+                want_match = (kind != 0) || (rrange(2) == 0);
+                cmp = (kind != 0) ? {rnd(), rnd()} : (want_match ? cur : (cur ^ 64'd1));
                 swp = {rnd(), rnd()};
+                case (kind)
+                    1       : nxt = cmp;
+                    2       : nxt = cur + cmp;
+                    3       : nxt = cur & cmp;
+                    4       : nxt = cur | cmp;
+                    5       : nxt = cur ^ cmp;
+                    default : nxt = swp;
+                endcase
 
                 req_line          = '0;
                 req_line[63:0]    = cmp;      // compare word
@@ -2038,7 +2053,7 @@ module esp_caches_tb;
                 // accelerator's, and its reply is routed by req_id
                 port_get(dma_lock);
                 expect_drsp = 1'b1;
-                put_dma_req(`REQ_DMA_WRITE_BURST, 1'b1, la, req_line, woff, 1, 1'b1);
+                put_dma_req(`REQ_DMA_WRITE_BURST, 1'b1, la, req_line, woff, 1, 1'b1, kind[2:0]);
                 dma_lock.put(1);
 
                 get_dma_rsp(d);
@@ -2059,7 +2074,7 @@ module esp_caches_tb;
                         m, la, woff64, got, cur));
 
                 if (want_match) begin
-                    img[64*woff64 +: 64] = swp;
+                    img[64*woff64 +: 64] = nxt;
                     if (shared) gold_push(idx, img);
                     else        dma_gold[m * ACC_LINES + base_k] = img;
                     n_dma_cas_hit++;
@@ -3574,6 +3589,7 @@ module esp_caches_tb;
         void'($value$plusargs("hot_lines=%d",  cfg_hot_lines));
         void'($value$plusargs("pct_dma_wr=%d", cfg_pct_dma_wr));
         void'($value$plusargs("pct_dma_cas=%d", cfg_pct_dma_cas));
+        void'($value$plusargs("atomic_kinds=%d", cfg_atomic_kinds));
         void'($value$plusargs("pct_cas_lock=%d", cfg_pct_cas_lock));
         void'($value$plusargs("pct_cas_dir=%d", cfg_pct_cas_dir));
         void'($value$plusargs("cas_scen=%d", cfg_cas_scen));

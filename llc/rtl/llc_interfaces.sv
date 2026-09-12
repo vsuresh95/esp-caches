@@ -158,6 +158,7 @@ module llc_interfaces(
         if(!rst) begin 
             llc_dma_req_in_tmp.coh_msg <= 0; 
             llc_dma_req_in_tmp.atomic <= 0; 
+            llc_dma_req_in_tmp.cmd <= 0; 
             llc_dma_req_in_tmp.hprot <= 0; 
             llc_dma_req_in_tmp.addr <= 0; 
             llc_dma_req_in_tmp.line <= 0; 
@@ -167,6 +168,7 @@ module llc_interfaces(
         end else if (llc_dma_req_in_valid && llc_dma_req_in_ready && !llc_dma_req_in_ready_int) begin
             llc_dma_req_in_tmp.coh_msg <= llc_dma_req_in_i.coh_msg; 
             llc_dma_req_in_tmp.atomic <= llc_dma_req_in_i.atomic; 
+            llc_dma_req_in_tmp.cmd <= llc_dma_req_in_i.cmd; 
             llc_dma_req_in_tmp.hprot <= llc_dma_req_in_i.hprot; 
             llc_dma_req_in_tmp.addr <= llc_dma_req_in_i.addr; 
             llc_dma_req_in_tmp.line <= llc_dma_req_in_i.line; 
@@ -178,6 +180,7 @@ module llc_interfaces(
 
     assign llc_dma_req_in_next.coh_msg = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.coh_msg : llc_dma_req_in_tmp.coh_msg; 
     assign llc_dma_req_in_next.atomic = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.atomic : llc_dma_req_in_tmp.atomic; 
+    assign llc_dma_req_in_next.cmd = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.cmd : llc_dma_req_in_tmp.cmd; 
     assign llc_dma_req_in_next.hprot = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.hprot : llc_dma_req_in_tmp.hprot; 
     assign llc_dma_req_in_next.addr = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.addr : llc_dma_req_in_tmp.addr; 
     assign llc_dma_req_in_next.line = (!llc_dma_req_in_valid_tmp) ? llc_dma_req_in_i.line : llc_dma_req_in_tmp.line; 
@@ -526,6 +529,7 @@ module llc_interfaces(
         if(!rst) begin 
             llc_dma_req_in.coh_msg <= 0; 
             llc_dma_req_in.atomic <= 0; 
+            llc_dma_req_in.cmd <= 0; 
             llc_dma_req_in.hprot <= 0; 
             llc_dma_req_in.addr <= 0; 
             llc_dma_req_in.line <= 0; 
@@ -535,6 +539,7 @@ module llc_interfaces(
         end else if (llc_dma_req_in_valid_int && llc_dma_req_in_ready_int) begin
             llc_dma_req_in.coh_msg <= llc_dma_req_in_next.coh_msg; 
             llc_dma_req_in.atomic <= llc_dma_req_in_next.atomic; 
+            llc_dma_req_in.cmd <= llc_dma_req_in_next.cmd; 
             llc_dma_req_in.hprot <= llc_dma_req_in_next.hprot; 
             llc_dma_req_in.addr <= llc_dma_req_in_next.addr; 
             llc_dma_req_in.line <= llc_dma_req_in_next.line; 

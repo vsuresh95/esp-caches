@@ -22,6 +22,7 @@ module llc_rtl_top(
         input logic llc_req_in_valid,
         input mix_msg_t llc_dma_req_in_data_coh_msg,
         input logic llc_dma_req_in_data_atomic,
+        input logic[2:0] llc_dma_req_in_data_cmd,
         input logic[1:0] llc_dma_req_in_data_hprot,
         input line_addr_t llc_dma_req_in_data_addr,
         input line_t llc_dma_req_in_data_line,
@@ -100,6 +101,7 @@ module llc_rtl_top(
       llc_dma_req_in_t llc_dma_req_in_i();
       assign llc_dma_req_in_i.coh_msg     = llc_dma_req_in_data_coh_msg;
       assign llc_dma_req_in_i.atomic      = llc_dma_req_in_data_atomic;
+      assign llc_dma_req_in_i.cmd         = llc_dma_req_in_data_cmd;
       assign llc_dma_req_in_i.hprot       = llc_dma_req_in_data_hprot[0];
       assign llc_dma_req_in_i.addr        = llc_dma_req_in_data_addr;
       assign llc_dma_req_in_i.line        = llc_dma_req_in_data_line;

@@ -25,6 +25,7 @@ typedef struct packed {
 typedef struct packed {
     mix_msg_t         coh_msg;
     logic             atomic;
+    logic [2:0]       cmd;
     hprot_t           hprot;
     line_addr_t       addr;
     line_t            line;

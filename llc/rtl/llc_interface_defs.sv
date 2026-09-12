@@ -60,7 +60,8 @@ endinterface
 
 interface llc_dma_req_in_t;
    mix_msg_t        coh_msg;   // gets, getm, puts, putm, dma_read, dma_write
-   logic            atomic;    // compare-and-swap on one word
+   logic            atomic;    // an atomic on one word
+   logic [2:0]      cmd;       // which one; 0 is compare-and-swap
    hprot_t          hprot;     // used for dma write burst end (0) and non-aligned addr (1)
    line_addr_t      addr;
    line_t           line;      // used for dma burst length too
@@ -68,8 +69,8 @@ interface llc_dma_req_in_t;
    dma_word_offset_t    word_offset;
    dma_word_offset_t    valid_words;
 
-   modport in (input coh_msg, atomic, hprot, addr, line, req_id, word_offset, valid_words);
-   modport out (output coh_msg, atomic, hprot, addr, line, req_id, word_offset, valid_words);
+   modport in (input coh_msg, atomic, cmd, hprot, addr, line, req_id, word_offset, valid_words);
+   modport out (output coh_msg, atomic, cmd, hprot, addr, line, req_id, word_offset, valid_words);
 
 endinterface
 
